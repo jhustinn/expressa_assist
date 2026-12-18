@@ -310,7 +310,7 @@ class AgentRunController extends Controller
         if ($appUrl !== '' && ! in_array($appUrl, $candidates, true)) {
             $candidates[] = $appUrl;
         }
-        foreach (['http://127.0.0.1:8643', 'http://127.0.0.1:8642'] as $loopback) {
+        foreach (['http://127.0.0.1:9119', 'http://127.0.0.1:8643', 'http://127.0.0.1:8642'] as $loopback) {
             if (! in_array($loopback, $candidates, true)) {
                 $candidates[] = $loopback;
             }
