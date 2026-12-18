@@ -34,7 +34,9 @@ Route::get('/v1/health', [AgentRunController::class, 'health'])->name('api.v1.he
 Route::post('/v1/runs', [AgentRunController::class, 'store'])->name('api.v1.runs.store');
 Route::get('/v1/runs/{runId}', [AgentRunController::class, 'show'])->name('api.v1.runs.show');
 Route::get('/v1/runs/{runId}/events', [AgentRunController::class, 'events'])->name('api.v1.runs.events');
+Route::get('/v1/runs/{runId}/approvals', [AgentRunController::class, 'approvals'])->name('api.v1.runs.approvals');
 Route::get('/api/v1/agent/runs/{runId}', [AgentRunController::class, 'show'])->name('api.v1.agent.runs.show');
+Route::get('/api/v1/agent/runs/{runId}/approvals', [AgentRunController::class, 'approvals'])->name('api.v1.agent.runs.approvals');
 
 // =========================================================================
 // PUBLIC AUTHENTICATION ROUTES (GUEST ONLY)

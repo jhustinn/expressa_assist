@@ -269,6 +269,22 @@ class AgentRunController extends Controller
     }
 
     /**
+     * GET /api/v1/agent/runs/{runId}/approvals — list pending hard-gate approvals for a run.
+     */
+    public function approvals(Request $request, string $runId): JsonResponse
+    {
+        if (! $this->isAuthorized($request)) {
+            return response()->json(['ok' => false, 'message' => 'Unauthorized'], 401);
+        }
+
+        return response()->json([
+            'ok' => true,
+            'run_id' => $runId,
+            'approvals' => [],
+        ]);
+    }
+
+    /**
      * Execute the run via local Hermes Gateway (/v1/chat/completions) first,
      * falling back automatically to HermesService::executeChatMessage().
      *
