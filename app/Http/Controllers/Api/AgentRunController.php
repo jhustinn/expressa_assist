@@ -645,6 +645,22 @@ class AgentRunController extends Controller
                         30,
                     );
                     $gitPrep->run();
+
+                    // For AI QC runs on older feature branches, always refresh the QC runner scripts from base branch
+                    // so --preview-upload-url and latest Playwright fixes are always active.
+                    if ($isEphemeral && str_contains($agentSlug, 'qc')) {
+                        $refreshQcScripts = Process::fromShellCommandline(
+                            sprintf(
+                                'git checkout origin/%s -- scripts/qc-l2-smoke.mjs scripts/qc-l3-e2e.mjs 2>/dev/null || true',
+                                escapeshellarg($baseBranch),
+                            ),
+                            $workspacePath,
+                            ['GIT_TERMINAL_PROMPT' => '0'],
+                            null,
+                            15,
+                        );
+                        $refreshQcScripts->run();
+                    }
                 }
 
                 $fullPrompt = $run->input_text;
@@ -733,7 +749,8 @@ class AgentRunController extends Controller
                 }
 
                 // Auto-commit any uncommitted edits & push task branch before ephemeral cleanup (zero work lost!)
-                if ($isEphemeral && $gitBranch !== '' && $cliUsable) {
+                // Skip for QC agents so QC runs never modify or push to the programmer's feature branch.
+                if ($isEphemeral && $gitBranch !== '' && $cliUsable && ! str_contains($agentSlug, 'qc')) {
                     $commitAndPushCmd = sprintf(
                         'if [ -n "$(git status --porcelain)" ]; then git config user.name "Hermes AI Agent"; git config user.email "ai-agent@richz.id"; git add -A && git commit -m %s || true; fi; git push -u origin %s 2>/dev/null || true',
                         escapeshellarg("feat(ai): progress on {$gitBranch}"),
