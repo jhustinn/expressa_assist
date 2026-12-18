@@ -285,14 +285,13 @@ class AgentRunController extends Controller
     }
 
     /**
-     * Execute the run via local Hermes Gateway (/v1/chat/completions) first,
-     * falling back automatically to HermesService::executeChatMessage().
+     * Execute the run exclusively via Hermes Gateway (/v1/chat/completions, model: hermes-agent),
+     * matching the exact same endpoint and model used by the AI Assist Drawer.
      *
      * @return array{ok: bool, response: string, model?: string|null, provider?: string|null, turns_used?: int, error?: string}
      */
     private function executeRun(AgentRun $run, ?string $incomingBearer): array
     {
-        $gatewayUrl = rtrim((string) env('HERMES_GATEWAY_URL', 'http://127.0.0.1:8642'), '/');
         $envVars = $this->hermes->getEnvironmentVariables();
         $apiKey = trim((string) (
             $incomingBearer
@@ -301,17 +300,34 @@ class AgentRunController extends Controller
             ?: ($envVars['API_SERVER_KEY'] ?? '')
         ));
 
-        // 1. Try local Hermes Gateway OpenAI-compatible server first (has real agent tools)
-        if ($gatewayUrl !== '') {
-            try {
-                $headers = ['Accept' => 'application/json'];
-                if ($apiKey !== '') {
-                    $headers['Authorization'] = 'Bearer '.$apiKey;
-                }
+        $candidates = [];
+        $configuredGateway = rtrim((string) env('HERMES_GATEWAY_URL', ''), '/');
+        if ($configuredGateway !== '') {
+            $candidates[] = $configuredGateway;
+        }
+        $appUrl = rtrim((string) config('app.url', ''), '/');
+        if ($appUrl !== '' && ! in_array($appUrl, $candidates, true)) {
+            $candidates[] = $appUrl;
+        }
+        foreach (['http://127.0.0.1:8643', 'http://127.0.0.1:8642'] as $loopback) {
+            if (! in_array($loopback, $candidates, true)) {
+                $candidates[] = $loopback;
+            }
+        }
 
+        $headers = ['Accept' => 'application/json'];
+        if ($apiKey !== '') {
+            $headers['Authorization'] = 'Bearer '.$apiKey;
+        }
+
+        $lastError = 'Hermes Gateway tidak merespons.';
+
+        foreach ($candidates as $baseUrl) {
+            try {
                 $gwRes = Http::withHeaders($headers)
+                    ->withoutVerifying()
                     ->timeout(180)
-                    ->post($gatewayUrl.'/v1/chat/completions', [
+                    ->post($baseUrl.'/v1/chat/completions', [
                         'model' => $run->model ?: 'hermes-agent',
                         'messages' => [
                             ['role' => 'user', 'content' => $run->input_text],
@@ -329,37 +345,25 @@ class AgentRunController extends Controller
                             'turns_used' => 1,
                         ];
                     }
+                    $lastError = "Hermes Gateway ({$baseUrl}) mengembalikan konten kosong.";
+                } else {
+                    $lastError = "Hermes Gateway ({$baseUrl}) HTTP {$gwRes->status()}: ".mb_substr($gwRes->body(), 0, 240);
                 }
             } catch (Throwable $e) {
-                Log::info('[AgentRunController] Local Hermes Gateway unavailable, falling back to HermesService', [
-                    'gateway_url' => $gatewayUrl,
-                    'error' => $e->getMessage(),
-                ]);
+                $lastError = "Hermes Gateway ({$baseUrl}) error: ".$e->getMessage();
             }
         }
 
-        // 2. Fallback: Direct LLM execution via HermesService (Groq / Gemini / OpenRouter)
-        $res = $this->hermes->executeChatMessage(
-            $run->input_text,
-            $run->session_id,
-            $run->profile ?: 'default',
-        );
-
-        $reply = trim((string) ($res['reply'] ?? $res['message'] ?? $res['response'] ?? ''));
-        if ($reply === '' || ! empty($res['error'])) {
-            return [
-                'ok' => false,
-                'response' => '',
-                'error' => (string) ($res['error'] ?? 'Tidak ada respons dari Hermes Gateway maupun provider LLM.'),
-            ];
-        }
+        Log::warning('[AgentRunController] All Hermes Gateway candidates failed', [
+            'run_id' => $run->run_id,
+            'candidates' => $candidates,
+            'last_error' => $lastError,
+        ]);
 
         return [
-            'ok' => true,
-            'response' => $reply,
-            'model' => $res['model'] ?? null,
-            'provider' => $res['provider'] ?? 'expressa-assist',
-            'turns_used' => 1,
+            'ok' => false,
+            'response' => '',
+            'error' => $lastError,
         ];
     }
 
