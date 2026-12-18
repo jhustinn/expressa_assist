@@ -2,9 +2,15 @@
     "$schema": "https://www.schemastore.org/package.json",
     "private": true,
     "type": "module",
+    "workspaces": [
+        "packages/*"
+    ],
     "scripts": {
         "build": "vite build",
-        "dev": "vite"
+        "dev": "vite",
+        "build:ai-assist": "npm --workspace=packages/ai-assist run build",
+        "pack:ai-assist": "npm --workspace=packages/ai-assist pack",
+        "publish:ai-assist": "npm --workspace=packages/ai-assist publish"
     },
     "devDependencies": {
         "@tailwindcss/vite": "^4.0.0",

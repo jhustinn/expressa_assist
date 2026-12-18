@@ -19,6 +19,8 @@
 /storage/*.key
 /storage/pail
 /vendor
+/packages/*/dist
+/packages/*/*.tgz
 Homestead.json
 Homestead.yaml
 Thumbs.db
