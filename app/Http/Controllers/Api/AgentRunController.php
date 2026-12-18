@@ -8,6 +8,8 @@ use App\Models\AgentRun;
 use App\Services\HermesService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
@@ -97,6 +99,16 @@ class AgentRunController extends Controller
             'idempotency_key' => $idempotencyKey !== '' ? $idempotencyKey : null,
             'started_at' => now(),
         ]);
+
+        // Keep ephemeral git token in short-lived encrypted cache only (never in DB or logs)
+        $incomingGitToken = trim((string) $request->input('git_token', ''));
+        if ($incomingGitToken !== '') {
+            Cache::put(
+                'agent_run_git_token:'.$runId,
+                Crypt::encryptString($incomingGitToken),
+                now()->addMinutes(15),
+            );
+        }
 
         return response()->json([
             'ok' => true,
@@ -316,9 +328,17 @@ class AgentRunController extends Controller
             }
         }
 
+        $meta = [];
+        if (is_string($run->metadata_text) && trim($run->metadata_text) !== '') {
+            $decodedMeta = json_decode($run->metadata_text, true);
+            if (is_array($decodedMeta)) {
+                $meta = $decodedMeta;
+            }
+        }
+
         // Resolve AgentProfile by slug (from profile or metadata.agent_slug) to inject persona, skills & MCP endpoints
         $agentSlug = trim((string) (
-            data_get($run->metadata_json, 'agent_slug')
+            data_get($meta, 'agent_slug')
             ?: ($run->profile && $run->profile !== 'default' ? $run->profile : '')
         ));
         $agentProfile = $agentSlug !== ''
@@ -340,9 +360,9 @@ class AgentRunController extends Controller
         $projectSlug = trim((string) ($run->project_slug ?? ''));
         $projectCfg = $projectSlug !== '' ? config("agent_api.projects.{$projectSlug}") : null;
         $staticWorkspace = is_array($projectCfg) ? trim((string) ($projectCfg['path'] ?? '')) : '';
-        $repoFullName = trim((string) data_get($run->metadata_json, 'repository_full_name', ''));
-        $gitBranch = trim((string) data_get($run->metadata_json, 'git_branch', ''));
-        $baseBranch = trim((string) data_get($run->metadata_json, 'git_base_branch', 'staging')) ?: 'staging';
+        $repoFullName = trim((string) data_get($meta, 'repository_full_name', ''));
+        $gitBranch = trim((string) data_get($meta, 'git_branch', ''));
+        $baseBranch = trim((string) data_get($meta, 'git_base_branch', 'staging')) ?: 'staging';
 
         $hermesBin = trim((string) config('agent_api.hermes_bin', '/home/expressa/.local/bin/hermes'));
         $hermesHome = trim((string) config('agent_api.home', '/home/expressa/.hermes-dev'));
@@ -366,7 +386,19 @@ class AgentRunController extends Controller
                 @mkdir('/tmp/agent-workspaces', 0775, true);
             }
 
-            $ghToken = trim((string) (config('services.github.token', '') ?: env('GITHUB_TOKEN', '') ?: ($envVars['GITHUB_TOKEN'] ?? '')));
+            $ephemeralGitToken = '';
+            $encryptedCacheToken = Cache::pull('agent_run_git_token:'.$run->run_id);
+            if (is_string($encryptedCacheToken) && $encryptedCacheToken !== '') {
+                try {
+                    $ephemeralGitToken = trim(Crypt::decryptString($encryptedCacheToken));
+                } catch (Throwable) {
+                    $ephemeralGitToken = '';
+                }
+            }
+
+            $ghToken = $ephemeralGitToken !== ''
+                ? $ephemeralGitToken
+                : trim((string) (config('services.github.token', '') ?: env('GITHUB_TOKEN', '') ?: ($envVars['GITHUB_TOKEN'] ?? '')));
             $cloneUrl = $ghToken !== ''
                 ? "https://x-access-token:{$ghToken}@github.com/{$repoFullName}.git"
                 : "git@github.com:{$repoFullName}.git";
