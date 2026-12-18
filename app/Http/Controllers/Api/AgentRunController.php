@@ -622,11 +622,16 @@ class AgentRunController extends Controller
 
         if ($workspacePath !== '' && is_dir($workspacePath) && $hermesBin !== '' && is_executable($hermesBin)) {
             try {
-                // Isolate work on task branch before invoking Hermes CLI
+                // Isolate work on task branch before invoking Hermes CLI (resume existing remote branch if present!)
                 if ($gitBranch !== '' && preg_match('/^[a-zA-Z0-9._\/-]+$/', $gitBranch) === 1 && is_dir($workspacePath.'/.git')) {
                     $gitPrep = Process::fromShellCommandline(
                         $isEphemeral
-                            ? sprintf('git checkout -B %s', escapeshellarg($gitBranch))
+                            ? sprintf(
+                                'git fetch origin %s --depth=1 2>/dev/null && git checkout -B %s FETCH_HEAD || git checkout -B %s',
+                                escapeshellarg($gitBranch),
+                                escapeshellarg($gitBranch),
+                                escapeshellarg($gitBranch),
+                            )
                             : sprintf(
                                 'git fetch origin %s --quiet || true; git checkout -B %s origin/%s 2>/dev/null || git checkout -B %s',
                                 escapeshellarg($baseBranch),
@@ -653,8 +658,8 @@ class AgentRunController extends Controller
                 // Read execution limits from DB AgentProfile first (configurable via Agent Registry UI, not .env!)
                 $dbMaxTurns = $agentProfile?->max_turns ? (int) $agentProfile->max_turns : null;
                 $dbBudget = $agentProfile?->run_budget_seconds ? (int) $agentProfile->run_budget_seconds : null;
-                $maxTurns = max(1, min(80, $dbMaxTurns ?? (int) config('agent_api.max_turns', 35)));
-                $budget = max(30, min(1800, $dbBudget ?? (int) config('agent_api.run_budget', 480)));
+                $maxTurns = max(35, min(80, $dbMaxTurns ?? (int) config('agent_api.max_turns', 50)));
+                $budget = max(300, min(1800, $dbBudget ?? (int) config('agent_api.run_budget', 600)));
                 @set_time_limit($budget + 90);
 
                 $cmd = [
@@ -708,14 +713,19 @@ class AgentRunController extends Controller
                 $hasTraceback = str_contains($stderr, 'Traceback (most recent call last)');
                 $cliUsable = ($proc->isSuccessful() || ! $hasTraceback) && $stdout !== '';
 
-                // Auto-push any committed changes on task branch before ephemeral cleanup
+                // Auto-commit any uncommitted edits & push task branch before ephemeral cleanup (zero work lost!)
                 if ($isEphemeral && $gitBranch !== '' && $cliUsable) {
+                    $commitAndPushCmd = sprintf(
+                        'if [ -n "$(git status --porcelain)" ]; then git config user.name "Hermes AI Agent"; git config user.email "ai-agent@richz.id"; git add -A && git commit -m %s || true; fi; git push -u origin %s 2>/dev/null || true',
+                        escapeshellarg("feat(ai): progress on {$gitBranch}"),
+                        escapeshellarg($gitBranch),
+                    );
                     $pushProc = Process::fromShellCommandline(
-                        sprintf('git push -u origin %s 2>/dev/null || true', escapeshellarg($gitBranch)),
+                        $commitAndPushCmd,
                         $workspacePath,
                         ['GIT_TERMINAL_PROMPT' => '0'],
                         null,
-                        45,
+                        60,
                     );
                     $pushProc->run();
                 }
