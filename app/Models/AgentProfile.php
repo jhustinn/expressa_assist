@@ -106,6 +106,11 @@ class AgentProfile extends Model
             }
         }
 
+        $lines[] = '';
+        $lines[] = 'ATURAN EKSEKUSI WAJIB:';
+        $lines[] = '- Repository proyek SUDAH ter-clone di working directory saat ini. Langsung jalankan tool terminal/file bawaan untuk membaca kode, mengedit file, menjalankan lint/test, dan git commit secara nyata.';
+        $lines[] = '- JANGAN berhenti hanya dengan kalimat "Mari saya periksa..." — langsung eksekusi langkahnya sampai selesai dan akhiri dengan [TASK_COMPLETE] (atau [QC_VERDICT: ...] untuk QC).';
+
         return implode("\n", $lines);
     }
 
