@@ -399,27 +399,43 @@ class AgentRunController extends Controller
             $ghToken = $ephemeralGitToken !== ''
                 ? $ephemeralGitToken
                 : trim((string) (config('services.github.token', '') ?: env('GITHUB_TOKEN', '') ?: ($envVars['GITHUB_TOKEN'] ?? '')));
-            $cloneUrl = $ghToken !== ''
-                ? "https://x-access-token:{$ghToken}@github.com/{$repoFullName}.git"
-                : "git@github.com:{$repoFullName}.git";
+            $cloneEnv = [
+                'GIT_TERMINAL_PROMPT' => '0',
+                'HOME' => dirname($hermesHome) ?: '/home/expressa',
+                'GIT_SSH_COMMAND' => 'ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new',
+            ];
 
-            $cloneProc = new Process(
-                ['git', 'clone', '--depth=1', '--branch', $baseBranch, $cloneUrl, $ephemeralDir],
-                '/tmp',
-                ['GIT_TERMINAL_PROMPT' => '0'],
-                null,
-                60,
-            );
-            $cloneProc->run();
+            $cloneUrls = [];
+            if ($ghToken !== '') {
+                $cloneUrls[] = "https://x-access-token:{$ghToken}@github.com/{$repoFullName}.git";
+            }
+            $cloneUrls[] = "git@github.com:{$repoFullName}.git";
 
-            if ($cloneProc->isSuccessful() && is_dir($ephemeralDir.'/.git')) {
-                $workspacePath = $ephemeralDir;
-                $isEphemeral = true;
-            } else {
+            $lastCloneErr = '';
+            foreach ($cloneUrls as $tryUrl) {
+                $this->cleanupDir($ephemeralDir);
+                $cloneProc = new Process(
+                    ['git', 'clone', '--depth=1', '--branch', $baseBranch, $tryUrl, $ephemeralDir],
+                    '/tmp',
+                    $cloneEnv,
+                    null,
+                    60,
+                );
+                $cloneProc->run();
+
+                if ($cloneProc->isSuccessful() && is_dir($ephemeralDir.'/.git')) {
+                    $workspacePath = $ephemeralDir;
+                    $isEphemeral = true;
+                    break;
+                }
+                $lastCloneErr = mb_substr($cloneProc->getErrorOutput(), 0, 300);
+            }
+
+            if (! $isEphemeral) {
                 Log::warning('[AgentRunController] Ephemeral git clone failed', [
                     'run_id' => $run->run_id,
                     'repo' => $repoFullName,
-                    'stderr' => mb_substr($cloneProc->getErrorOutput(), 0, 300),
+                    'stderr' => $lastCloneErr,
                 ]);
                 $this->cleanupDir($ephemeralDir);
             }
