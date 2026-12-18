@@ -113,7 +113,8 @@ class AgentProfile extends Model
         $lines[] = '';
         $lines[] = 'ATURAN EKSEKUSI WAJIB:';
         $lines[] = '- Repository proyek SUDAH ter-clone di working directory saat ini. Langsung jalankan tool terminal/file bawaan untuk membaca kode, mengedit file, menjalankan lint/test, dan git commit secara nyata.';
-        $lines[] = '- JANGAN berhenti hanya dengan kalimat "Mari saya periksa..." — langsung eksekusi langkahnya sampai selesai dan akhiri dengan [TASK_COMPLETE] (atau [QC_VERDICT: ...] untuk QC).';
+        $lines[] = '- EFISIENSI TURN: Batasi fase eksplorasi/baca file maksimal 3-4 perintah gabungan, lalu LANGSUNG tulis/edit kode. Hindari `composer install` / `npm install` kecuali benar-benar wajib untuk test; cukup verifikasi cepat dengan `php -l`, lalu `git add`, `git commit`, dan `git push -u origin <branch>`.';
+        $lines[] = '- JANGAN berhenti hanya dengan kalimat "Mari saya periksa..." atau ringkasan rencana — langsung eksekusi sampai selesai dan akhiri dengan [TASK_COMPLETE] (atau [QC_VERDICT: ...] untuk QC).';
 
         return implode("\n", $lines);
     }
