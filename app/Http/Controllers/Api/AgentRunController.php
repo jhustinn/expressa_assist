@@ -336,76 +336,136 @@ class AgentRunController extends Controller
 
         $modelToUse = $run->model ?: ($agentProfile?->model_default ?: 'hermes-agent');
 
-        // 1. If project_slug has a configured local workspace in config('agent_api.projects'),
-        // run the real Hermes CLI inside that workspace so the agent has real file/git/bash tools!
+        // 1. Resolve workspace: either configured static path OR on-demand ephemeral shallow clone from repository_full_name
         $projectSlug = trim((string) ($run->project_slug ?? ''));
         $projectCfg = $projectSlug !== '' ? config("agent_api.projects.{$projectSlug}") : null;
-        $workspacePath = is_array($projectCfg) ? trim((string) ($projectCfg['path'] ?? '')) : '';
+        $staticWorkspace = is_array($projectCfg) ? trim((string) ($projectCfg['path'] ?? '')) : '';
+        $repoFullName = trim((string) data_get($run->metadata_json, 'repository_full_name', ''));
+        $gitBranch = trim((string) data_get($run->metadata_json, 'git_branch', ''));
+        $baseBranch = trim((string) data_get($run->metadata_json, 'git_base_branch', 'staging')) ?: 'staging';
+
         $hermesBin = trim((string) config('agent_api.hermes_bin', '/home/expressa/.local/bin/hermes'));
         $hermesHome = trim((string) config('agent_api.home', '/home/expressa/.hermes-dev'));
         $cliProfile = trim((string) config('agent_api.default_profile', 'agent-api-dev'));
 
+        $workspacePath = ($staticWorkspace !== '' && is_dir($staticWorkspace)) ? $staticWorkspace : '';
+        $isEphemeral = false;
+        $ephemeralDir = '';
+
+        // On-Demand Ephemeral Shallow Clone (zero manual per-app clone needed!)
+        if (
+            $workspacePath === ''
+            && $repoFullName !== ''
+            && preg_match('/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/', $repoFullName) === 1
+            && $hermesBin !== ''
+            && is_executable($hermesBin)
+        ) {
+            $safeRunId = preg_replace('/[^a-zA-Z0-9_-]/', '', (string) $run->run_id) ?: Str::random(12);
+            $ephemeralDir = '/tmp/agent-workspaces/'.$safeRunId;
+            if (! is_dir('/tmp/agent-workspaces')) {
+                @mkdir('/tmp/agent-workspaces', 0775, true);
+            }
+
+            $ghToken = trim((string) (config('services.github.token', '') ?: env('GITHUB_TOKEN', '') ?: ($envVars['GITHUB_TOKEN'] ?? '')));
+            $cloneUrl = $ghToken !== ''
+                ? "https://x-access-token:{$ghToken}@github.com/{$repoFullName}.git"
+                : "git@github.com:{$repoFullName}.git";
+
+            $cloneProc = new Process(
+                ['git', 'clone', '--depth=1', '--branch', $baseBranch, $cloneUrl, $ephemeralDir],
+                '/tmp',
+                ['GIT_TERMINAL_PROMPT' => '0'],
+                null,
+                60,
+            );
+            $cloneProc->run();
+
+            if ($cloneProc->isSuccessful() && is_dir($ephemeralDir.'/.git')) {
+                $workspacePath = $ephemeralDir;
+                $isEphemeral = true;
+            } else {
+                Log::warning('[AgentRunController] Ephemeral git clone failed', [
+                    'run_id' => $run->run_id,
+                    'repo' => $repoFullName,
+                    'stderr' => mb_substr($cloneProc->getErrorOutput(), 0, 300),
+                ]);
+                $this->cleanupDir($ephemeralDir);
+            }
+        }
+
         if ($workspacePath !== '' && is_dir($workspacePath) && $hermesBin !== '' && is_executable($hermesBin)) {
-            $gitBranch = trim((string) data_get($run->metadata_json, 'git_branch', ''));
-            $baseBranch = trim((string) data_get($run->metadata_json, 'git_base_branch', 'staging')) ?: 'staging';
-
-            // Isolate work on task branch before invoking Hermes CLI
-            if ($gitBranch !== '' && preg_match('/^[a-zA-Z0-9._\/-]+$/', $gitBranch) === 1 && is_dir($workspacePath.'/.git')) {
-                $gitPrep = Process::fromShellCommandline(
-                    sprintf(
-                        'git fetch origin %s --quiet || true; git checkout -B %s origin/%s 2>/dev/null || git checkout -B %s',
-                        escapeshellarg($baseBranch),
-                        escapeshellarg($gitBranch),
-                        escapeshellarg($baseBranch),
-                        escapeshellarg($gitBranch),
-                    ),
-                    $workspacePath,
-                    null,
-                    null,
-                    30,
-                );
-                $gitPrep->run();
-            }
-
-            $fullPrompt = $run->input_text;
-            if ($agentProfile instanceof AgentProfile) {
-                $sysPrompt = $agentProfile->buildRuntimeSystemPrompt();
-                if ($sysPrompt !== '') {
-                    $fullPrompt = $sysPrompt."\n\n---\n\n".$fullPrompt;
-                }
-            }
-
-            $maxTurns = max(1, min(30, (int) config('agent_api.max_turns', 12)));
-            $budget = max(30, min(600, (int) config('agent_api.run_budget', 240)));
-
-            $cmd = [
-                $hermesBin,
-                '-p', $cliProfile,
-                'chat',
-                '--in', $workspacePath,
-                '--max-turns', (string) $maxTurns,
-                '--run-budget', (string) $budget,
-                '-q', $fullPrompt,
-                '-Q',
-            ];
-
-            $proc = new Process($cmd, $workspacePath, [
-                'HERMES_HOME' => $hermesHome,
-                'HOME' => dirname($hermesHome) ?: '/home/expressa',
-                'PATH' => '/home/expressa/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
-            ], null, $budget + 30);
-
             try {
+                // Isolate work on task branch before invoking Hermes CLI
+                if ($gitBranch !== '' && preg_match('/^[a-zA-Z0-9._\/-]+$/', $gitBranch) === 1 && is_dir($workspacePath.'/.git')) {
+                    $gitPrep = Process::fromShellCommandline(
+                        $isEphemeral
+                            ? sprintf('git checkout -B %s', escapeshellarg($gitBranch))
+                            : sprintf(
+                                'git fetch origin %s --quiet || true; git checkout -B %s origin/%s 2>/dev/null || git checkout -B %s',
+                                escapeshellarg($baseBranch),
+                                escapeshellarg($gitBranch),
+                                escapeshellarg($baseBranch),
+                                escapeshellarg($gitBranch),
+                            ),
+                        $workspacePath,
+                        ['GIT_TERMINAL_PROMPT' => '0'],
+                        null,
+                        30,
+                    );
+                    $gitPrep->run();
+                }
+
+                $fullPrompt = $run->input_text;
+                if ($agentProfile instanceof AgentProfile) {
+                    $sysPrompt = $agentProfile->buildRuntimeSystemPrompt();
+                    if ($sysPrompt !== '') {
+                        $fullPrompt = $sysPrompt."\n\n---\n\n".$fullPrompt;
+                    }
+                }
+
+                $maxTurns = max(1, min(30, (int) config('agent_api.max_turns', 12)));
+                $budget = max(30, min(600, (int) config('agent_api.run_budget', 240)));
+
+                $cmd = [
+                    $hermesBin,
+                    '-p', $cliProfile,
+                    'chat',
+                    '--in', $workspacePath,
+                    '--max-turns', (string) $maxTurns,
+                    '--run-budget', (string) $budget,
+                    '-q', $fullPrompt,
+                    '-Q',
+                ];
+
+                $proc = new Process($cmd, $workspacePath, [
+                    'HERMES_HOME' => $hermesHome,
+                    'HOME' => dirname($hermesHome) ?: '/home/expressa',
+                    'GIT_TERMINAL_PROMPT' => '0',
+                    'PATH' => '/home/expressa/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+                ], null, $budget + 30);
+
                 $proc->run();
                 $stdout = trim($proc->getOutput());
                 $stderr = trim($proc->getErrorOutput());
+
+                // Auto-push any committed changes on task branch before ephemeral cleanup
+                if ($isEphemeral && $gitBranch !== '' && $proc->isSuccessful()) {
+                    $pushProc = Process::fromShellCommandline(
+                        sprintf('git push -u origin %s 2>/dev/null || true', escapeshellarg($gitBranch)),
+                        $workspacePath,
+                        ['GIT_TERMINAL_PROMPT' => '0'],
+                        null,
+                        45,
+                    );
+                    $pushProc->run();
+                }
 
                 if ($proc->isSuccessful() && $stdout !== '') {
                     return [
                         'ok' => true,
                         'response' => $stdout,
                         'model' => $modelToUse,
-                        'provider' => 'hermes-cli',
+                        'provider' => $isEphemeral ? 'hermes-cli-ephemeral' : 'hermes-cli',
                         'turns_used' => 1,
                     ];
                 }
@@ -427,6 +487,10 @@ class AgentRunController extends Controller
                     'response' => '',
                     'error' => 'Hermes CLI exception: '.$e->getMessage(),
                 ];
+            } finally {
+                if ($isEphemeral && $ephemeralDir !== '') {
+                    $this->cleanupDir($ephemeralDir);
+                }
             }
         }
 
@@ -481,6 +545,15 @@ class AgentRunController extends Controller
             'response' => '',
             'error' => $summaryError,
         ];
+    }
+
+    private function cleanupDir(string $dir): void
+    {
+        if ($dir === '' || ! str_starts_with($dir, '/tmp/agent-workspaces/') || ! is_dir($dir)) {
+            return;
+        }
+        $proc = new Process(['rm', '-rf', $dir], '/tmp', null, null, 20);
+        $proc->run();
     }
 
     private function dispatchWebhookIfConfigured(AgentRun $run): void
