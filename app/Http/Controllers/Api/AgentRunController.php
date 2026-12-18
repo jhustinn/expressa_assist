@@ -469,16 +469,32 @@ class AgentRunController extends Controller
                     '-Q',
                 ];
 
-                $proc = new Process($cmd, $workspacePath, [
-                    'HERMES_HOME' => $hermesHome,
-                    'HOME' => dirname($hermesHome) ?: '/home/expressa',
-                    'GIT_TERMINAL_PROMPT' => '0',
-                    'PATH' => '/home/expressa/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
-                ], null, $budget + 30);
+                $stdout = '';
+                $stderr = '';
+                $proc = null;
 
-                $proc->run();
-                $stdout = trim($proc->getOutput());
-                $stderr = trim($proc->getErrorOutput());
+                // Retry once automatically if an upstream model (e.g. DeepSeek) leaks raw <｜DSML｜> or <function_calls> text
+                for ($attempt = 1; $attempt <= 2; $attempt++) {
+                    $proc = new Process($cmd, $workspacePath, [
+                        'HERMES_HOME' => $hermesHome,
+                        'HOME' => dirname($hermesHome) ?: '/home/expressa',
+                        'GIT_TERMINAL_PROMPT' => '0',
+                        'PATH' => '/home/expressa/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+                    ], null, $budget + 30);
+
+                    $proc->run();
+                    $stdout = trim($proc->getOutput());
+                    $stderr = trim($proc->getErrorOutput());
+
+                    $leakedToolMarkup = str_contains($stdout, '｜DSML｜') || str_contains($stdout, '<function_calls>');
+                    if (! $leakedToolMarkup || $attempt === 2) {
+                        break;
+                    }
+
+                    Log::info('[AgentRunController] Detected leaked raw tool markup from model, retrying once', [
+                        'run_id' => $run->run_id,
+                    ]);
+                }
 
                 $hasTraceback = str_contains($stderr, 'Traceback (most recent call last)');
                 $cliUsable = ($proc->isSuccessful() || ! $hasTraceback) && $stdout !== '';
