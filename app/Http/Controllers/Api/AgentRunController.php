@@ -455,7 +455,7 @@ class AgentRunController extends Controller
                     }
                 }
 
-                $maxTurns = max(1, min(30, (int) config('agent_api.max_turns', 12)));
+                $maxTurns = max(1, min(40, (int) config('agent_api.max_turns', 20)));
                 $budget = max(30, min(600, (int) config('agent_api.run_budget', 240)));
 
                 $cmd = [
@@ -480,8 +480,11 @@ class AgentRunController extends Controller
                 $stdout = trim($proc->getOutput());
                 $stderr = trim($proc->getErrorOutput());
 
+                $hasTraceback = str_contains($stderr, 'Traceback (most recent call last)');
+                $cliUsable = ($proc->isSuccessful() || ! $hasTraceback) && $stdout !== '';
+
                 // Auto-push any committed changes on task branch before ephemeral cleanup
-                if ($isEphemeral && $gitBranch !== '' && $proc->isSuccessful()) {
+                if ($isEphemeral && $gitBranch !== '' && $cliUsable) {
                     $pushProc = Process::fromShellCommandline(
                         sprintf('git push -u origin %s 2>/dev/null || true', escapeshellarg($gitBranch)),
                         $workspacePath,
@@ -492,7 +495,7 @@ class AgentRunController extends Controller
                     $pushProc->run();
                 }
 
-                if ($proc->isSuccessful() && $stdout !== '') {
+                if ($cliUsable) {
                     return [
                         'ok' => true,
                         'response' => $stdout,
