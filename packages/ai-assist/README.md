@@ -1,4 +1,4 @@
-# `@richz/ai-assist`
+# `@richzid/ai-assist`
 
 Reusable, lazy-loaded AI Assistant drawer, ultra-lightweight navbar trigger (`< 1 KB` + `Ctrl+J` shortcut), and zero-dependency GFM Markdown renderer for Richz applications (Logbook, ERP JPP, Marketing Agentic, RichzSPOT, `assist.richz.id`).
 
@@ -39,19 +39,19 @@ npm run publish:ai-assist
 
 1. Install package:
    ```bash
-   npm install @richz/ai-assist
+   npm install @richzid/ai-assist
    ```
 
 2. Konfigurasi **Tailwind CSS** agar utility class di package ikut ter-compile:
    - **Tailwind v4** (`resources/css/app.css`):
      ```css
-     @source "../../node_modules/@richz/ai-assist/dist";
+     @source "../../node_modules/@richzid/ai-assist/dist";
      ```
    - **Tailwind v3** (`tailwind.config.js` / `tailwind.config.ts`):
      ```js
      content: [
        // ...path aplikasi Anda,
-       './node_modules/@richz/ai-assist/dist/**/*.js',
+       './node_modules/@richzid/ai-assist/dist/**/*.js',
      ],
      ```
    - **Theme Tokens**: Package menggunakan token warna standar shadcn/Tailwind (`bg-background`, `text-foreground`, `border-border`, `bg-primary`, `text-primary-foreground`, `bg-muted`, `text-muted-foreground`, `bg-card`, `text-card-foreground`). Pastikan CSS variable tema tersebut tersedia di aplikasi Anda.
@@ -63,7 +63,7 @@ npm run publish:ai-assist
        AiAssistProvider,
        AiAssistTrigger,
        type AiAssistConfig,
-   } from '@richz/ai-assist';
+   } from '@richzid/ai-assist';
 
    const AI_CONFIG: AiAssistConfig = {
        appId: 'assist-richz',
