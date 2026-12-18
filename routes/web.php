@@ -25,10 +25,11 @@ use App\Http\Controllers\DocController;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\MenuManagementController;
 use App\Http\Controllers\AgentManagementController;
+use App\Http\Controllers\Api\AgentRegistryController;
 use App\Http\Controllers\Api\AgentRunController;
 
 // =========================================================================
-// EXTERNAL AGENT RUNS API (BEARER TOKEN PROTECTED — LOGBOOK AI-QC / AGENT)
+// EXTERNAL AGENT RUNS & REGISTRY API (BEARER TOKEN OR SESSION PROTECTED)
 // =========================================================================
 Route::get('/v1/health', [AgentRunController::class, 'health'])->name('api.v1.health');
 Route::post('/v1/runs', [AgentRunController::class, 'store'])->name('api.v1.runs.store');
@@ -37,6 +38,19 @@ Route::get('/v1/runs/{runId}/events', [AgentRunController::class, 'events'])->na
 Route::get('/v1/runs/{runId}/approvals', [AgentRunController::class, 'approvals'])->name('api.v1.runs.approvals');
 Route::get('/api/v1/agent/runs/{runId}', [AgentRunController::class, 'show'])->name('api.v1.agent.runs.show');
 Route::get('/api/v1/agent/runs/{runId}/approvals', [AgentRunController::class, 'approvals'])->name('api.v1.agent.runs.approvals');
+
+// Multi-App Master Agent Registry API (/v1/agents & /api/v1/agents)
+foreach (['/v1/agents', '/api/v1/agents'] as $agentPrefix) {
+    Route::get($agentPrefix, [AgentRegistryController::class, 'index']);
+    Route::post($agentPrefix, [AgentRegistryController::class, 'store']);
+    Route::get($agentPrefix.'/{slug}', [AgentRegistryController::class, 'show']);
+    Route::put($agentPrefix.'/{slug}', [AgentRegistryController::class, 'update']);
+    Route::delete($agentPrefix.'/{slug}', [AgentRegistryController::class, 'destroy']);
+    Route::post($agentPrefix.'/{slug}/skills', [AgentRegistryController::class, 'upsertSkill']);
+    Route::delete($agentPrefix.'/{slug}/skills/{skillId}', [AgentRegistryController::class, 'deleteSkill'])->whereNumber('skillId');
+    Route::post($agentPrefix.'/{slug}/mcp-endpoints', [AgentRegistryController::class, 'storeMcpEndpoint']);
+    Route::delete($agentPrefix.'/{slug}/mcp-endpoints/{endpointId}', [AgentRegistryController::class, 'deleteMcpEndpoint'])->whereNumber('endpointId');
+}
 
 // =========================================================================
 // PUBLIC AUTHENTICATION ROUTES (GUEST ONLY)
@@ -86,6 +100,7 @@ Route::middleware(['auth'])->group(function () {
     Route::post('/cron-jobs/{id}/toggle', [CronJobController::class, 'toggle'])->name('cron.toggle');
     Route::get('/memory', [MemoryController::class, 'index'])->name('memory.index');
     Route::post('/memory', [MemoryController::class, 'store'])->name('memory.store');
+    Route::get('/agent-registry', [AgentRegistryController::class, 'page'])->name('agent.registry');
     Route::get('/agent-jhustyn', [AgentManagementController::class, 'index'])->name('agent.jhustyn');
     Route::put('/agent-jhustyn', [AgentManagementController::class, 'update'])->name('agent.jhustyn.update');
     Route::post('/agent-jhustyn/sync', [AgentManagementController::class, 'syncFromDisk'])->name('agent.jhustyn.sync');

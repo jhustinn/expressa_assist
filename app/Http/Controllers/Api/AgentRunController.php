@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\AgentProfile;
 use App\Models\AgentRun;
 use App\Services\HermesService;
 use Illuminate\Http\JsonResponse;
@@ -315,6 +316,26 @@ class AgentRunController extends Controller
             }
         }
 
+        // Resolve AgentProfile by slug (from profile or metadata.agent_slug) to inject persona, skills & MCP endpoints
+        $agentSlug = trim((string) (
+            data_get($run->metadata_json, 'agent_slug')
+            ?: ($run->profile && $run->profile !== 'default' ? $run->profile : '')
+        ));
+        $agentProfile = $agentSlug !== ''
+            ? AgentProfile::query()->with(['skills', 'mcpEndpoints'])->where('slug', $agentSlug)->where('is_active', true)->first()
+            : null;
+
+        $messages = [];
+        if ($agentProfile instanceof AgentProfile) {
+            $sysPrompt = $agentProfile->buildRuntimeSystemPrompt();
+            if ($sysPrompt !== '') {
+                $messages[] = ['role' => 'system', 'content' => $sysPrompt];
+            }
+        }
+        $messages[] = ['role' => 'user', 'content' => $run->input_text];
+
+        $modelToUse = $run->model ?: ($agentProfile?->model_default ?: 'hermes-agent');
+
         $headers = ['Accept' => 'application/json'];
         if ($apiKey !== '') {
             $headers['Authorization'] = 'Bearer '.$apiKey;
@@ -328,10 +349,8 @@ class AgentRunController extends Controller
                     ->withoutVerifying()
                     ->timeout(180)
                     ->post($baseUrl.'/v1/chat/completions', [
-                        'model' => $run->model ?: 'hermes-agent',
-                        'messages' => [
-                            ['role' => 'user', 'content' => $run->input_text],
-                        ],
+                        'model' => $modelToUse,
+                        'messages' => $messages,
                     ]);
 
                 if ($gwRes->successful()) {
@@ -340,7 +359,7 @@ class AgentRunController extends Controller
                         return [
                             'ok' => true,
                             'response' => $content,
-                            'model' => (string) $gwRes->json('model', $run->model ?: 'hermes-agent'),
+                            'model' => (string) $gwRes->json('model', $modelToUse),
                             'provider' => 'hermes-gateway',
                             'turns_used' => 1,
                         ];
