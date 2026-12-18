@@ -552,7 +552,15 @@ class AgentRunController extends Controller
                         'PATH' => '/home/expressa/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
                     ], null, $budget + 30);
 
-                    $proc->run();
+                    $proc->start();
+                    while ($proc->isRunning()) {
+                        usleep(5000000);
+                        echo ": keepalive\n\n";
+                        if (ob_get_level() > 0) {
+                            @ob_flush();
+                        }
+                        flush();
+                    }
                     $stdout = trim($proc->getOutput());
                     $stderr = trim($proc->getErrorOutput());
 
