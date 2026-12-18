@@ -24,6 +24,8 @@ class AgentProfile extends Model
         'scope_type',
         'scope_ref',
         'schedule_mode',
+        'max_turns',
+        'run_budget_seconds',
         'self_learning_enabled',
         'principal_partner',
         'workspace_path',
@@ -49,6 +51,8 @@ class AgentProfile extends Model
         'responsibility_paths' => 'array',
         'allowed_users' => 'array',
         'allowed_telegram_ids' => 'array',
+        'max_turns' => 'integer',
+        'run_budget_seconds' => 'integer',
         'self_learning_enabled' => 'boolean',
         'is_active' => 'boolean',
     ];

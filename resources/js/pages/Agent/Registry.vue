@@ -41,6 +41,8 @@ const form = ref({
     scope_type: 'app',
     scope_ref: '',
     schedule_mode: '24_7',
+    max_turns: 35,
+    run_budget_seconds: 480,
     model_default: 'hermes-agent',
     system_prompt: '',
     self_learning_enabled: true,
@@ -166,6 +168,8 @@ const openEdit = (agent) => {
         scope_type: agent.scope_type || 'app',
         scope_ref: agent.scope_ref || '',
         schedule_mode: agent.schedule_mode || '24_7',
+        max_turns: Number(agent.max_turns || 35),
+        run_budget_seconds: Number(agent.run_budget_seconds || 480),
         model_default: agent.model_default || 'hermes-agent',
         system_prompt: agent.system_prompt || '',
         self_learning_enabled: Boolean(agent.self_learning_enabled),
@@ -492,7 +496,7 @@ const isRecommendedMcp = (mcp) => {
                             <div>
                                 <h2 class="text-lg font-bold text-slate-900 dark:text-white">{{ selectedAgent.name }}</h2>
                                 <p class="text-xs text-slate-500">
-                                    {{ selectedAgent.role_title }} · Model: <code class="font-mono">{{ selectedAgent.model_default }}</code>
+                                    {{ selectedAgent.role_title }} · Model: <code class="font-mono">{{ selectedAgent.model_default }}</code> · Limit: <strong>{{ selectedAgent.max_turns || 35 }} turns / {{ selectedAgent.run_budget_seconds || 480 }}d</strong>
                                     <span v-if="selectedAgent.scope_ref"> · Scope: <strong>{{ selectedAgent.scope_ref }}</strong></span>
                                 </p>
                             </div>
@@ -868,6 +872,14 @@ const isRecommendedMcp = (mcp) => {
                         <div>
                             <label class="text-xs font-medium">Model Gateway</label>
                             <input v-model="form.model_default" type="text" placeholder="hermes-agent" class="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950" />
+                        </div>
+                        <div>
+                            <label class="text-xs font-medium">Max Turns (1–80)</label>
+                            <input v-model.number="form.max_turns" type="number" min="1" max="80" class="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950" />
+                        </div>
+                        <div>
+                            <label class="text-xs font-medium">Run Budget (detik, 30–1800)</label>
+                            <input v-model.number="form.run_budget_seconds" type="number" min="30" max="1800" class="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950" />
                         </div>
                         <div class="sm:col-span-2">
                             <label class="text-xs font-medium">System Prompt</label>

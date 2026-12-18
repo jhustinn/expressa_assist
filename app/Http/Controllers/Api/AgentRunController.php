@@ -471,8 +471,12 @@ class AgentRunController extends Controller
                     }
                 }
 
-                $maxTurns = max(1, min(40, (int) config('agent_api.max_turns', 20)));
-                $budget = max(30, min(600, (int) config('agent_api.run_budget', 240)));
+                // Read execution limits from DB AgentProfile first (configurable via Agent Registry UI, not .env!)
+                $dbMaxTurns = $agentProfile?->max_turns ? (int) $agentProfile->max_turns : null;
+                $dbBudget = $agentProfile?->run_budget_seconds ? (int) $agentProfile->run_budget_seconds : null;
+                $maxTurns = max(1, min(80, $dbMaxTurns ?? (int) config('agent_api.max_turns', 35)));
+                $budget = max(30, min(1800, $dbBudget ?? (int) config('agent_api.run_budget', 480)));
+                @set_time_limit($budget + 90);
 
                 $cmd = [
                     $hermesBin,
