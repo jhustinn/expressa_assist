@@ -41,14 +41,19 @@ Route::get('/api/v1/agent/runs/{runId}/approvals', [AgentRunController::class, '
 
 // Multi-App Master Agent Registry API (/v1/agents & /api/v1/agents)
 foreach (['/v1/agents', '/api/v1/agents'] as $agentPrefix) {
+    Route::get($agentPrefix.'/catalog/mcps', [AgentRegistryController::class, 'mcpCatalog']);
+    Route::get($agentPrefix.'/catalog/skills', [AgentRegistryController::class, 'skillCatalog']);
+    Route::post($agentPrefix.'/catalog/skills/scrape', [AgentRegistryController::class, 'scrapeSkills']);
     Route::get($agentPrefix, [AgentRegistryController::class, 'index']);
     Route::post($agentPrefix, [AgentRegistryController::class, 'store']);
     Route::get($agentPrefix.'/{slug}', [AgentRegistryController::class, 'show']);
     Route::put($agentPrefix.'/{slug}', [AgentRegistryController::class, 'update']);
     Route::delete($agentPrefix.'/{slug}', [AgentRegistryController::class, 'destroy']);
     Route::post($agentPrefix.'/{slug}/skills', [AgentRegistryController::class, 'upsertSkill']);
+    Route::post($agentPrefix.'/{slug}/skills/import-url', [AgentRegistryController::class, 'importSkillFromUrl']);
     Route::delete($agentPrefix.'/{slug}/skills/{skillId}', [AgentRegistryController::class, 'deleteSkill'])->whereNumber('skillId');
     Route::post($agentPrefix.'/{slug}/mcp-endpoints', [AgentRegistryController::class, 'storeMcpEndpoint']);
+    Route::post($agentPrefix.'/{slug}/mcp-endpoints/auto-assign', [AgentRegistryController::class, 'autoAssignMcps']);
     Route::delete($agentPrefix.'/{slug}/mcp-endpoints/{endpointId}', [AgentRegistryController::class, 'deleteMcpEndpoint'])->whereNumber('endpointId');
 }
 

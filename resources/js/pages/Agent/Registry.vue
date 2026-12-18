@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { Head } from '@inertiajs/vue3';
 import AppLayout from '../../layouts/AppLayout.vue';
 
@@ -15,6 +15,19 @@ const selectedAgent = ref(agents.value[0] || null);
 const busy = ref(false);
 const notice = ref('');
 const errorMsg = ref('');
+
+// Auto-loaded catalogs
+const mcpCatalog = ref([]);
+const localSkills = ref([]);
+const viralSources = ref([]);
+const showCustomMcp = ref(false);
+
+// Skill tabs & scraper state
+const skillTab = ref('installed'); // installed | scrape | local
+const scrapeUrl = ref('https://github.com/anthropics/skills');
+const scraping = ref(false);
+const scrapedSkills = ref([]);
+const importingSlug = ref('');
 
 const showModal = ref(false);
 const isEditing = ref(false);
@@ -54,13 +67,23 @@ const filteredAgents = computed(() => {
     return agents.value.filter((a) => a.app_code === selectedApp.value);
 });
 
+const connectedMcpUrls = computed(() => {
+    const eps = selectedAgent.value?.mcp_endpoints || [];
+    return new Set(eps.map((e) => e.endpoint_url));
+});
+
+const installedSkillSlugs = computed(() => {
+    const sks = selectedAgent.value?.skills || [];
+    return new Set(sks.map((s) => s.skill_slug));
+});
+
 const flash = (msg, isErr = false) => {
     notice.value = isErr ? '' : msg;
     errorMsg.value = isErr ? msg : '';
     setTimeout(() => {
         notice.value = '';
         errorMsg.value = '';
-    }, 4500);
+    }, 5000);
 };
 
 const apiRequest = async (url, method = 'GET', body = null) => {
@@ -80,6 +103,24 @@ const apiRequest = async (url, method = 'GET', body = null) => {
     const data = await res.json().catch(() => ({}));
     return { ok: res.ok, status: res.status, data };
 };
+
+const loadCatalogs = async () => {
+    const [mcpRes, skillRes] = await Promise.all([
+        apiRequest('/v1/agents/catalog/mcps'),
+        apiRequest('/v1/agents/catalog/skills'),
+    ]);
+    if (mcpRes.ok && mcpRes.data?.mcps) {
+        mcpCatalog.value = mcpRes.data.mcps;
+    }
+    if (skillRes.ok) {
+        localSkills.value = skillRes.data?.local_skills || [];
+        viralSources.value = skillRes.data?.viral_sources || [];
+    }
+};
+
+onMounted(() => {
+    void loadCatalogs();
+});
 
 const refreshAgents = async (keepSlug = null) => {
     const res = await apiRequest('/v1/agents');
@@ -164,39 +205,46 @@ const deleteAgent = async (agent) => {
     flash('Agent dihapus.');
 };
 
-const addSkill = async () => {
-    if (!selectedAgent.value || !skillForm.value.title.trim() || !skillForm.value.instructions.trim()) {
-        return;
-    }
+// MCP Actions
+const autoAssignMcpsByRole = async () => {
+    if (!selectedAgent.value) return;
     busy.value = true;
     const res = await apiRequest(
-        `/v1/agents/${encodeURIComponent(selectedAgent.value.slug)}/skills`,
+        `/v1/agents/${encodeURIComponent(selectedAgent.value.slug)}/mcp-endpoints/auto-assign`,
         'POST',
-        skillForm.value,
     );
     busy.value = false;
     if (!res.ok) {
-        flash(res.data?.message || 'Gagal menyimpan skill.', true);
+        flash(res.data?.message || 'Gagal auto-assign MCP.', true);
         return;
     }
-    skillForm.value = { title: '', skill_slug: '', instructions: '', source_type: 'manual' };
     await refreshAgents(selectedAgent.value.slug);
-    flash('Skill ditambahkan ke agent.');
+    flash(res.data?.message || 'MCP rekomendasi berhasil dipasang.');
 };
 
-const removeSkill = async (skillId) => {
+const attachCatalogMcp = async (mcp) => {
     if (!selectedAgent.value) return;
+    busy.value = true;
     const res = await apiRequest(
-        `/v1/agents/${encodeURIComponent(selectedAgent.value.slug)}/skills/${skillId}`,
-        'DELETE',
+        `/v1/agents/${encodeURIComponent(selectedAgent.value.slug)}/mcp-endpoints`,
+        'POST',
+        {
+            name: mcp.name,
+            endpoint_url: mcp.endpoint_url,
+            scope_tag: mcp.scope_tag,
+            auth_header_name: 'Authorization',
+        },
     );
-    if (res.ok) {
-        await refreshAgents(selectedAgent.value.slug);
-        flash('Skill dihapus.');
+    busy.value = false;
+    if (!res.ok) {
+        flash(res.data?.message || 'Gagal menghubungkan MCP.', true);
+        return;
     }
+    await refreshAgents(selectedAgent.value.slug);
+    flash(`MCP "${mcp.name}" dihubungkan.`);
 };
 
-const addMcpEndpoint = async () => {
+const addCustomMcpEndpoint = async () => {
     if (!selectedAgent.value || !mcpForm.value.name.trim() || !mcpForm.value.endpoint_url.trim()) {
         return;
     }
@@ -218,8 +266,9 @@ const addMcpEndpoint = async () => {
         auth_header_name: 'Authorization',
         auth_token: '',
     };
+    showCustomMcp.value = false;
     await refreshAgents(selectedAgent.value.slug);
-    flash('MCP Endpoint dihubungkan ke agent.');
+    flash('MCP Endpoint custom dihubungkan ke agent.');
 };
 
 const removeMcpEndpoint = async (endpointId) => {
@@ -234,9 +283,108 @@ const removeMcpEndpoint = async (endpointId) => {
     }
 };
 
+// Skill Actions
+const addSkill = async (payload = null) => {
+    const data = payload || skillForm.value;
+    if (!selectedAgent.value || !data.title?.trim() || !data.instructions?.trim()) {
+        return;
+    }
+    busy.value = true;
+    const res = await apiRequest(
+        `/v1/agents/${encodeURIComponent(selectedAgent.value.slug)}/skills`,
+        'POST',
+        data,
+    );
+    busy.value = false;
+    if (!res.ok) {
+        flash(res.data?.message || 'Gagal menyimpan skill.', true);
+        return;
+    }
+    if (!payload) {
+        skillForm.value = { title: '', skill_slug: '', instructions: '', source_type: 'manual' };
+    }
+    await refreshAgents(selectedAgent.value.slug);
+    flash(`Skill "${data.title}" dipasang ke agent.`);
+};
+
+const removeSkill = async (skillId) => {
+    if (!selectedAgent.value) return;
+    const res = await apiRequest(
+        `/v1/agents/${encodeURIComponent(selectedAgent.value.slug)}/skills/${skillId}`,
+        'DELETE',
+    );
+    if (res.ok) {
+        await refreshAgents(selectedAgent.value.slug);
+        flash('Skill dihapus.');
+    }
+};
+
+const runScrapeSkills = async (customUrl = null) => {
+    const target = (customUrl || scrapeUrl.value || '').trim();
+    if (!target) return;
+    scrapeUrl.value = target;
+    scraping.value = true;
+    scrapedSkills.value = [];
+    const res = await apiRequest('/v1/agents/catalog/skills/scrape', 'POST', {
+        source_url: target,
+    });
+    scraping.value = false;
+
+    if (!res.ok) {
+        flash(res.data?.message || 'Gagal scrape skill dari URL tersebut.', true);
+        return;
+    }
+    scrapedSkills.value = res.data?.skills || [];
+    flash(`Ditemukan ${scrapedSkills.value.length} skill dari ${res.data?.source || target}.`);
+};
+
+const importScrapedSkill = async (sk) => {
+    if (!selectedAgent.value) return;
+    importingSlug.value = sk.skill_slug;
+
+    let res;
+    if (sk.instructions) {
+        res = await apiRequest(
+            `/v1/agents/${encodeURIComponent(selectedAgent.value.slug)}/skills`,
+            'POST',
+            {
+                skill_slug: sk.skill_slug,
+                title: sk.title,
+                instructions: sk.instructions,
+                source_type: 'imported',
+            },
+        );
+    } else {
+        res = await apiRequest(
+            `/v1/agents/${encodeURIComponent(selectedAgent.value.slug)}/skills/import-url`,
+            'POST',
+            {
+                raw_url: sk.raw_url,
+                title: sk.title,
+                skill_slug: sk.skill_slug,
+            },
+        );
+    }
+
+    importingSlug.value = '';
+    if (!res.ok) {
+        flash(res.data?.message || 'Gagal mengimpor skill.', true);
+        return;
+    }
+    await refreshAgents(selectedAgent.value.slug);
+    flash(`Skill "${sk.title}" berhasil diimpor ke ${selectedAgent.value.name}!`);
+};
+
 const appLabel = (code) => {
     const found = props.appOptions.find((o) => o.code === code);
     return found ? found.label : code;
+};
+
+const isRecommendedMcp = (mcp) => {
+    if (!selectedAgent.value) return false;
+    const appOk = mcp.app_code === 'global' || mcp.app_code === selectedAgent.value.app_code;
+    const roleOk = (mcp.recommended_roles || []).includes(selectedAgent.value.agent_role);
+    return appOk && roleOk;
 };
 </script>
 
@@ -250,7 +398,7 @@ const appLabel = (code) => {
                         Master Agent Registry (Multi-App Hub)
                     </h1>
                     <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                        Kelola seluruh AI Agent lintas aplikasi (Logbook, CRM V2, Marketing Agentic, RichzSPOT), skill self-learning, dan koneksi App MCP Endpoint dari satu pusat.
+                        Kelola seluruh AI Agent lintas aplikasi, 1-klik pasang MCP sesuai role, dan scrape/import skill AI viral dari GitHub & Web.
                     </p>
                 </div>
                 <button
@@ -293,7 +441,7 @@ const appLabel = (code) => {
 
             <div class="grid grid-cols-1 gap-6 lg:grid-cols-12">
                 <!-- Left: Agent List -->
-                <div class="space-y-3 lg:col-span-5">
+                <div class="space-y-3 lg:col-span-4">
                     <div
                         v-for="agent in filteredAgents"
                         :key="agent.slug"
@@ -336,8 +484,9 @@ const appLabel = (code) => {
                     </div>
                 </div>
 
-                <!-- Right: Selected Agent Detail (Persona + Skills + MCP Endpoints) -->
-                <div v-if="selectedAgent" class="space-y-5 lg:col-span-7">
+                <!-- Right: Selected Agent Detail -->
+                <div v-if="selectedAgent" class="space-y-5 lg:col-span-8">
+                    <!-- Profile Card -->
                     <div class="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
                         <div class="flex flex-wrap items-start justify-between gap-3">
                             <div>
@@ -367,35 +516,57 @@ const appLabel = (code) => {
 
                         <div class="mt-4">
                             <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">System Prompt</div>
-                            <pre class="mt-1.5 max-h-40 overflow-y-auto whitespace-pre-wrap rounded-lg bg-slate-50 p-3 text-xs text-slate-700 dark:bg-slate-950 dark:text-slate-300">{{ selectedAgent.system_prompt || '(belum diatur)' }}</pre>
+                            <pre class="mt-1.5 max-h-36 overflow-y-auto whitespace-pre-wrap rounded-lg bg-slate-50 p-3 text-xs text-slate-700 dark:bg-slate-950 dark:text-slate-300">{{ selectedAgent.system_prompt || '(belum diatur)' }}</pre>
                         </div>
                     </div>
 
-                    <!-- App MCP Endpoints -->
+                    <!-- App MCP Endpoints (Auto Catalog + Auto-Assign by Role) -->
                     <div class="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-                        <h3 class="text-sm font-bold text-slate-900 dark:text-white">
-                            App MCP Endpoints ({{ (selectedAgent.mcp_endpoints || []).length }})
-                        </h3>
-                        <p class="mt-0.5 text-xs text-slate-500">
-                            Colokkan endpoint MCP milik aplikasi (Logbook, CRM, Marketing, RichzSPOT) yang boleh diakses agent ini.
-                        </p>
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                                <h3 class="text-sm font-bold text-slate-900 dark:text-white">
+                                    MCP Endpoints ({{ (selectedAgent.mcp_endpoints || []).length }} terhubung)
+                                </h3>
+                                <p class="mt-0.5 text-xs text-slate-500">
+                                    Klik <strong>Auto-Pilih Sesuai Role</strong> atau pilih langsung dari daftar semua MCP yang tersedia di bawah.
+                                </p>
+                            </div>
+                            <div class="flex gap-2">
+                                <button
+                                    type="button"
+                                    :disabled="busy"
+                                    class="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                                    @click="autoAssignMcpsByRole"
+                                >
+                                    ⚡ Auto-Pilih Sesuai Role ({{ selectedAgent.agent_role }})
+                                </button>
+                                <button
+                                    type="button"
+                                    class="rounded-md border border-slate-300 px-2.5 py-1.5 text-xs font-medium dark:border-slate-700"
+                                    @click="showCustomMcp = !showCustomMcp"
+                                >
+                                    {{ showCustomMcp ? 'Tutup Custom' : '+ MCP Custom' }}
+                                </button>
+                            </div>
+                        </div>
 
-                        <div class="mt-3 space-y-2">
+                        <!-- Terhubung -->
+                        <div v-if="(selectedAgent.mcp_endpoints || []).length > 0" class="mt-3 space-y-1.5">
                             <div
-                                v-for="ep in selectedAgent.mcp_endpoints || []"
+                                v-for="ep in selectedAgent.mcp_endpoints"
                                 :key="ep.id"
-                                class="flex items-center justify-between gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs dark:border-slate-800"
+                                class="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/40 px-3 py-2 text-xs dark:border-emerald-900/50 dark:bg-emerald-950/20"
                             >
                                 <div class="min-w-0">
                                     <div class="font-semibold text-slate-800 dark:text-slate-200">
-                                        {{ ep.name }}
+                                        ✓ {{ ep.name }}
                                         <span v-if="ep.scope_tag" class="ml-1 rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] text-indigo-700">{{ ep.scope_tag }}</span>
                                     </div>
                                     <div class="truncate font-mono text-[11px] text-slate-500">{{ ep.endpoint_url }}</div>
                                 </div>
                                 <button
                                     type="button"
-                                    class="text-xs text-rose-600 hover:underline"
+                                    class="shrink-0 text-xs text-rose-600 hover:underline"
                                     @click="removeMcpEndpoint(ep.id)"
                                 >
                                     Lepas
@@ -403,49 +574,103 @@ const appLabel = (code) => {
                             </div>
                         </div>
 
-                        <div class="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                            <input
-                                v-model="mcpForm.name"
-                                type="text"
-                                placeholder="Nama MCP (mis: Logbook Tasklist MCP)"
-                                class="rounded-md border border-slate-300 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-                            />
-                            <input
-                                v-model="mcpForm.scope_tag"
-                                type="text"
-                                placeholder="Scope tag (mis: tasklist, qc, crm)"
-                                class="rounded-md border border-slate-300 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-                            />
-                            <input
-                                v-model="mcpForm.endpoint_url"
-                                type="url"
-                                placeholder="https://log-dev.richz.id/mcp/logbook"
-                                class="rounded-md border border-slate-300 px-2.5 py-1.5 text-xs sm:col-span-2 dark:border-slate-700 dark:bg-slate-950"
-                            />
-                            <input
-                                v-model="mcpForm.auth_token"
-                                type="password"
-                                placeholder="Bearer / API Token MCP (opsional, terenkripsi)"
-                                class="rounded-md border border-slate-300 px-2.5 py-1.5 text-xs sm:col-span-2 dark:border-slate-700 dark:bg-slate-950"
-                            />
+                        <!-- Katalog Semua MCP (1-Klik Hubungkan) -->
+                        <div class="mt-4">
+                            <div class="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                                Katalog Semua MCP Tersedia ({{ mcpCatalog.length }})
+                            </div>
+                            <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                <div
+                                    v-for="mcp in mcpCatalog"
+                                    :key="mcp.id"
+                                    class="flex flex-col justify-between rounded-lg border p-2.5 text-xs"
+                                    :class="isRecommendedMcp(mcp) ? 'border-indigo-300 bg-indigo-50/30 dark:border-indigo-800 dark:bg-indigo-950/20' : 'border-slate-200 dark:border-slate-800'"
+                                >
+                                    <div>
+                                        <div class="flex items-center justify-between gap-1">
+                                            <span class="font-semibold text-slate-800 dark:text-slate-200">{{ mcp.name }}</span>
+                                            <span v-if="isRecommendedMcp(mcp)" class="shrink-0 rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700">
+                                                Rekomendasi
+                                            </span>
+                                        </div>
+                                        <p class="mt-0.5 text-[11px] text-slate-500">{{ mcp.description }}</p>
+                                        <div class="mt-1 truncate font-mono text-[10px] text-slate-400">{{ mcp.endpoint_url }}</div>
+                                    </div>
+                                    <div class="mt-2 flex items-center justify-between">
+                                        <span class="text-[10px] text-slate-400">
+                                            role: {{ (mcp.recommended_roles || []).join(', ') }}
+                                        </span>
+                                        <span v-if="connectedMcpUrls.has(mcp.endpoint_url)" class="text-[11px] font-semibold text-emerald-600">
+                                            ✓ Terhubung
+                                        </span>
+                                        <button
+                                            v-else
+                                            type="button"
+                                            :disabled="busy"
+                                            class="rounded bg-indigo-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-indigo-700"
+                                            @click="attachCatalogMcp(mcp)"
+                                        >
+                                            + Hubungkan
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
                         </div>
-                        <button
-                            type="button"
-                            :disabled="busy"
-                            class="mt-2.5 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-indigo-600"
-                            @click="addMcpEndpoint"
-                        >
-                            + Hubungkan MCP Endpoint
-                        </button>
+
+                        <!-- Optional Custom MCP Form -->
+                        <div v-if="showCustomMcp" class="mt-4 rounded-lg border border-dashed border-slate-300 p-3 dark:border-slate-700">
+                            <div class="mb-2 text-xs font-semibold">Tambah MCP Endpoint Custom</div>
+                            <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                <input v-model="mcpForm.name" type="text" placeholder="Nama MCP" class="rounded-md border border-slate-300 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950" />
+                                <input v-model="mcpForm.scope_tag" type="text" placeholder="Scope tag (opsional)" class="rounded-md border border-slate-300 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950" />
+                                <input v-model="mcpForm.endpoint_url" type="url" placeholder="https://domain.richz.id/mcp/..." class="rounded-md border border-slate-300 px-2.5 py-1.5 text-xs sm:col-span-2 dark:border-slate-700 dark:bg-slate-950" />
+                                <input v-model="mcpForm.auth_token" type="password" placeholder="Bearer / API Token MCP (opsional)" class="rounded-md border border-slate-300 px-2.5 py-1.5 text-xs sm:col-span-2 dark:border-slate-700 dark:bg-slate-950" />
+                            </div>
+                            <button type="button" :disabled="busy" class="mt-2 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white dark:bg-indigo-600" @click="addCustomMcpEndpoint">
+                                Simpan MCP Custom
+                            </button>
+                        </div>
                     </div>
 
-                    <!-- Agent Skills -->
+                    <!-- Skills & Viral AI Skill Scraper -->
                     <div class="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-                        <h3 class="text-sm font-bold text-slate-900 dark:text-white">
-                            Skills & Self-Learning ({{ (selectedAgent.skills || []).length }})
-                        </h3>
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <h3 class="text-sm font-bold text-slate-900 dark:text-white">
+                                Skills & Self-Learning ({{ (selectedAgent.skills || []).length }} terpasang)
+                            </h3>
+                            <div class="flex gap-1.5">
+                                <button
+                                    type="button"
+                                    class="rounded-md px-2.5 py-1 text-xs font-semibold"
+                                    :class="skillTab === 'installed' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'"
+                                    @click="skillTab = 'installed'"
+                                >
+                                    Terpasang ({{ (selectedAgent.skills || []).length }})
+                                </button>
+                                <button
+                                    type="button"
+                                    class="rounded-md px-2.5 py-1 text-xs font-semibold"
+                                    :class="skillTab === 'scrape' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'"
+                                    @click="skillTab = 'scrape'"
+                                >
+                                    🌐 Scrape Skill AI Viral
+                                </button>
+                                <button
+                                    type="button"
+                                    class="rounded-md px-2.5 py-1 text-xs font-semibold"
+                                    :class="skillTab === 'local' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'"
+                                    @click="skillTab = 'local'"
+                                >
+                                    Lokal & Manual
+                                </button>
+                            </div>
+                        </div>
 
-                        <div class="mt-3 space-y-2">
+                        <!-- TAB 1: Installed Skills -->
+                        <div v-if="skillTab === 'installed'" class="mt-3 space-y-2">
+                            <div v-if="(selectedAgent.skills || []).length === 0" class="rounded-lg border border-dashed p-4 text-center text-xs text-slate-500">
+                                Belum ada skill terpasang. Klik tab <strong>🌐 Scrape Skill AI Viral</strong> atau <strong>Lokal & Manual</strong> untuk memasang skill.
+                            </div>
                             <div
                                 v-for="sk in selectedAgent.skills || []"
                                 :key="sk.id"
@@ -456,49 +681,136 @@ const appLabel = (code) => {
                                         {{ sk.title }}
                                         <span class="ml-1 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-800">{{ sk.source_type }}</span>
                                     </div>
-                                    <button
-                                        type="button"
-                                        class="text-xs text-rose-600 hover:underline"
-                                        @click="removeSkill(sk.id)"
-                                    >
+                                    <button type="button" class="text-xs text-rose-600 hover:underline" @click="removeSkill(sk.id)">
                                         Hapus
                                     </button>
                                 </div>
-                                <p class="mt-1 whitespace-pre-wrap text-[11px] text-slate-600 dark:text-slate-400">{{ sk.instructions }}</p>
+                                <p class="mt-1 line-clamp-3 whitespace-pre-wrap text-[11px] text-slate-600 dark:text-slate-400">{{ sk.instructions }}</p>
                             </div>
                         </div>
 
-                        <div class="mt-4 space-y-2">
+                        <!-- TAB 2: Viral AI Skill Scraper (GitHub Repos & Web URLs) -->
+                        <div v-if="skillTab === 'scrape'" class="mt-3 space-y-3">
                             <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                                <input
-                                    v-model="skillForm.title"
-                                    type="text"
-                                    placeholder="Judul Skill (mis: Standar QC Migration)"
-                                    class="rounded-md border border-slate-300 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-                                />
-                                <select
-                                    v-model="skillForm.source_type"
-                                    class="rounded-md border border-slate-300 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                                <button
+                                    v-for="src in viralSources"
+                                    :key="src.repo"
+                                    type="button"
+                                    :disabled="scraping"
+                                    class="rounded-lg border border-slate-200 p-2.5 text-left transition hover:border-indigo-400 hover:bg-indigo-50/40 dark:border-slate-800 dark:hover:bg-indigo-950/30"
+                                    @click="runScrapeSkills(src.url)"
                                 >
-                                    <option value="manual">Manual</option>
-                                    <option value="learned">Self-Learned</option>
-                                    <option value="imported">Imported</option>
-                                </select>
+                                    <div class="text-xs font-semibold text-indigo-700 dark:text-indigo-300">{{ src.name }}</div>
+                                    <div class="mt-0.5 text-[11px] text-slate-500">{{ src.description }}</div>
+                                    <div class="mt-1 font-mono text-[10px] text-slate-400">{{ src.repo }}</div>
+                                </button>
                             </div>
-                            <textarea
-                                v-model="skillForm.instructions"
-                                rows="3"
-                                placeholder="Instruksi detail skill yang wajib diikuti agent..."
-                                class="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-                            />
-                            <button
-                                type="button"
-                                :disabled="busy"
-                                class="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-indigo-600"
-                                @click="addSkill"
-                            >
-                                + Tambah Skill
-                            </button>
+
+                            <div class="flex gap-2">
+                                <input
+                                    v-model="scrapeUrl"
+                                    type="url"
+                                    placeholder="Paste URL GitHub repo (mis: https://github.com/anthropics/skills) atau URL SKILL.md / halaman web..."
+                                    class="flex-1 rounded-md border border-slate-300 px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                                />
+                                <button
+                                    type="button"
+                                    :disabled="scraping"
+                                    class="rounded-md bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+                                    @click="runScrapeSkills()"
+                                >
+                                    {{ scraping ? 'Scraping...' : 'Scrape Skills' }}
+                                </button>
+                            </div>
+
+                            <div v-if="scrapedSkills.length > 0" class="max-h-64 space-y-1.5 overflow-y-auto rounded-lg border border-slate-200 p-2 dark:border-slate-800">
+                                <div
+                                    v-for="sk in scrapedSkills"
+                                    :key="sk.skill_slug + (sk.path || '')"
+                                    class="flex items-center justify-between gap-2 rounded-md border border-slate-100 bg-slate-50 px-3 py-2 text-xs dark:border-slate-800 dark:bg-slate-950"
+                                >
+                                    <div class="min-w-0">
+                                        <div class="font-semibold text-slate-800 dark:text-slate-200">{{ sk.title }}</div>
+                                        <div class="truncate font-mono text-[10px] text-slate-500">{{ sk.path || sk.raw_url }}</div>
+                                    </div>
+                                    <span v-if="installedSkillSlugs.has(sk.skill_slug)" class="shrink-0 text-[11px] font-semibold text-emerald-600">
+                                        ✓ Terpasang
+                                    </span>
+                                    <button
+                                        v-else
+                                        type="button"
+                                        :disabled="importingSlug === sk.skill_slug"
+                                        class="shrink-0 rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700"
+                                        @click="importScrapedSkill(sk)"
+                                    >
+                                        {{ importingSlug === sk.skill_slug ? 'Mengimpor...' : '+ Import' }}
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- TAB 3: Local Hermes Skills & Manual Input -->
+                        <div v-if="skillTab === 'local'" class="mt-3 space-y-4">
+                            <div v-if="localSkills.length > 0">
+                                <div class="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                                    Skill Lokal Hermes ({{ localSkills.length }})
+                                </div>
+                                <div class="grid max-h-48 grid-cols-1 gap-1.5 overflow-y-auto sm:grid-cols-2">
+                                    <div
+                                        v-for="lsk in localSkills"
+                                        :key="lsk.skill_slug"
+                                        class="flex items-center justify-between gap-2 rounded-md border border-slate-200 px-2.5 py-2 text-xs dark:border-slate-800"
+                                    >
+                                        <div class="min-w-0">
+                                            <div class="truncate font-semibold">{{ lsk.title }}</div>
+                                            <div class="truncate text-[10px] text-slate-500">{{ lsk.description || lsk.skill_slug }}</div>
+                                        </div>
+                                        <span v-if="installedSkillSlugs.has(lsk.skill_slug)" class="shrink-0 text-[10px] font-semibold text-emerald-600">✓</span>
+                                        <button
+                                            v-else
+                                            type="button"
+                                            class="shrink-0 rounded bg-indigo-600 px-2 py-0.5 text-[10px] font-semibold text-white"
+                                            @click="addSkill({ skill_slug: lsk.skill_slug, title: lsk.title, instructions: lsk.instructions, source_type: 'imported' })"
+                                        >
+                                            + Pasang
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="space-y-2 border-t border-slate-200 pt-3 dark:border-slate-800">
+                                <div class="text-xs font-semibold">Tulis Skill Manual</div>
+                                <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                    <input
+                                        v-model="skillForm.title"
+                                        type="text"
+                                        placeholder="Judul Skill (mis: Standar QC Migration)"
+                                        class="rounded-md border border-slate-300 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                                    />
+                                    <select
+                                        v-model="skillForm.source_type"
+                                        class="rounded-md border border-slate-300 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                                    >
+                                        <option value="manual">Manual</option>
+                                        <option value="learned">Self-Learned</option>
+                                        <option value="imported">Imported</option>
+                                    </select>
+                                </div>
+                                <textarea
+                                    v-model="skillForm.instructions"
+                                    rows="3"
+                                    placeholder="Instruksi detail skill yang wajib diikuti agent..."
+                                    class="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                                />
+                                <button
+                                    type="button"
+                                    :disabled="busy"
+                                    class="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-indigo-600"
+                                    @click="addSkill()"
+                                >
+                                    + Tambah Skill Manual
+                                </button>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -514,51 +826,27 @@ const appLabel = (code) => {
                     <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
                         <div>
                             <label class="text-xs font-medium">Slug (unik)</label>
-                            <input
-                                v-model="form.slug"
-                                :disabled="isEditing"
-                                type="text"
-                                placeholder="mis: crm-cs-project-a"
-                                class="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-                            />
+                            <input v-model="form.slug" :disabled="isEditing" type="text" placeholder="mis: crm-cs-project-a" class="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950" />
                         </div>
                         <div>
                             <label class="text-xs font-medium">Nama Agent</label>
-                            <input
-                                v-model="form.name"
-                                type="text"
-                                placeholder="mis: CRM CS Proyek A"
-                                class="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-                            />
+                            <input v-model="form.name" type="text" placeholder="mis: CRM CS Proyek A" class="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950" />
                         </div>
                         <div>
                             <label class="text-xs font-medium">Aplikasi</label>
-                            <select
-                                v-model="form.app_code"
-                                class="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-                            >
-                                <option v-for="app in appOptions" :key="app.code" :value="app.code">
-                                    {{ app.label }}
-                                </option>
+                            <select v-model="form.app_code" class="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950">
+                                <option v-for="app in appOptions" :key="app.code" :value="app.code">{{ app.label }}</option>
                             </select>
                         </div>
                         <div>
                             <label class="text-xs font-medium">Role Agent</label>
-                            <select
-                                v-model="form.agent_role"
-                                class="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-                            >
-                                <option v-for="r in roleOptions" :key="r.code" :value="r.code">
-                                    {{ r.label }}
-                                </option>
+                            <select v-model="form.agent_role" class="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950">
+                                <option v-for="r in roleOptions" :key="r.code" :value="r.code">{{ r.label }}</option>
                             </select>
                         </div>
                         <div>
                             <label class="text-xs font-medium">Scope Type</label>
-                            <select
-                                v-model="form.scope_type"
-                                class="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-                            >
+                            <select v-model="form.scope_type" class="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950">
                                 <option value="app">Seluruh App</option>
                                 <option value="project">Per Proyek</option>
                                 <option value="department">Per Departemen</option>
@@ -567,19 +855,11 @@ const appLabel = (code) => {
                         </div>
                         <div>
                             <label class="text-xs font-medium">Scope Ref (opsional)</label>
-                            <input
-                                v-model="form.scope_ref"
-                                type="text"
-                                placeholder="mis: LOGBOOK-DEV / DEPT-HRD"
-                                class="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-                            />
+                            <input v-model="form.scope_ref" type="text" placeholder="mis: LOGBOOK-DEV / DEPT-HRD" class="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950" />
                         </div>
                         <div>
                             <label class="text-xs font-medium">Jadwal Operasi</label>
-                            <select
-                                v-model="form.schedule_mode"
-                                class="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-                            >
+                            <select v-model="form.schedule_mode" class="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950">
                                 <option value="24_7">24/7 Autonomous</option>
                                 <option value="shift">Ikuti Shift Kerja</option>
                                 <option value="manual">Manual Trigger</option>
@@ -587,20 +867,11 @@ const appLabel = (code) => {
                         </div>
                         <div>
                             <label class="text-xs font-medium">Model Gateway</label>
-                            <input
-                                v-model="form.model_default"
-                                type="text"
-                                placeholder="hermes-agent"
-                                class="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-                            />
+                            <input v-model="form.model_default" type="text" placeholder="hermes-agent" class="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950" />
                         </div>
                         <div class="sm:col-span-2">
                             <label class="text-xs font-medium">System Prompt</label>
-                            <textarea
-                                v-model="form.system_prompt"
-                                rows="4"
-                                class="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-                            />
+                            <textarea v-model="form.system_prompt" rows="4" class="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950" />
                         </div>
                         <div class="flex items-center gap-4 sm:col-span-2">
                             <label class="flex items-center gap-2 text-xs">
@@ -615,21 +886,8 @@ const appLabel = (code) => {
                     </div>
 
                     <div class="mt-5 flex justify-end gap-2">
-                        <button
-                            type="button"
-                            class="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium"
-                            @click="showModal = false"
-                        >
-                            Batal
-                        </button>
-                        <button
-                            type="button"
-                            :disabled="busy"
-                            class="rounded-md bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
-                            @click="saveAgent"
-                        >
-                            Simpan
-                        </button>
+                        <button type="button" class="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium" @click="showModal = false">Batal</button>
+                        <button type="button" :disabled="busy" class="rounded-md bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700" @click="saveAgent">Simpan</button>
                     </div>
                 </div>
             </div>
