@@ -677,13 +677,28 @@ class AgentRunController extends Controller
                 $stderr = '';
                 $proc = null;
 
+                // Expose shared Playwright runtime (/home/expressa/.qc-tools/node_modules) to ephemeral workspaces
+                $sharedQcNodeModules = '/home/expressa/.qc-tools/node_modules';
+                $workspaceNodeModules = $workspacePath.'/node_modules';
+                $createdNodeModulesLink = false;
+                if ($isEphemeral && is_dir($sharedQcNodeModules) && ! file_exists($workspaceNodeModules) && ! is_link($workspaceNodeModules)) {
+                    $createdNodeModulesLink = @symlink($sharedQcNodeModules, $workspaceNodeModules);
+                }
+
+                // Auto-detect NVM node bin so `node` & `npx` are always available in Hermes CLI PATH
+                $nvmBins = glob('/home/expressa/.nvm/versions/node/*/bin') ?: [];
+                rsort($nvmBins);
+                $nodeBinPrefix = $nvmBins !== [] ? ($nvmBins[0].':') : '';
+                $cliPath = $nodeBinPrefix.'/home/expressa/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
+
                 // Retry once automatically if an upstream model (e.g. DeepSeek) leaks raw <｜DSML｜> or <function_calls> text
                 for ($attempt = 1; $attempt <= 2; $attempt++) {
                     $proc = new Process($cmd, $workspacePath, [
                         'HERMES_HOME' => $hermesHome,
                         'HOME' => dirname($hermesHome) ?: '/home/expressa',
                         'GIT_TERMINAL_PROMPT' => '0',
-                        'PATH' => '/home/expressa/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+                        'NODE_PATH' => is_dir($sharedQcNodeModules) ? $sharedQcNodeModules : '',
+                        'PATH' => $cliPath,
                     ], null, $budget + 30);
 
                     $proc->start();
@@ -712,6 +727,10 @@ class AgentRunController extends Controller
 
                 $hasTraceback = str_contains($stderr, 'Traceback (most recent call last)');
                 $cliUsable = ($proc->isSuccessful() || ! $hasTraceback) && $stdout !== '';
+
+                if ($createdNodeModulesLink && is_link($workspaceNodeModules)) {
+                    @unlink($workspaceNodeModules);
+                }
 
                 // Auto-commit any uncommitted edits & push task branch before ephemeral cleanup (zero work lost!)
                 if ($isEphemeral && $gitBranch !== '' && $cliUsable) {
