@@ -12,6 +12,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Symfony\Component\HttpFoundation\StreamedResponse;
+use Symfony\Component\Process\Process;
 use Throwable;
 
 class AgentRunController extends Controller
@@ -335,6 +336,101 @@ class AgentRunController extends Controller
 
         $modelToUse = $run->model ?: ($agentProfile?->model_default ?: 'hermes-agent');
 
+        // 1. If project_slug has a configured local workspace in config('agent_api.projects'),
+        // run the real Hermes CLI inside that workspace so the agent has real file/git/bash tools!
+        $projectSlug = trim((string) ($run->project_slug ?? ''));
+        $projectCfg = $projectSlug !== '' ? config("agent_api.projects.{$projectSlug}") : null;
+        $workspacePath = is_array($projectCfg) ? trim((string) ($projectCfg['path'] ?? '')) : '';
+        $hermesBin = trim((string) config('agent_api.hermes_bin', '/home/expressa/.local/bin/hermes'));
+        $hermesHome = trim((string) config('agent_api.home', '/home/expressa/.hermes-dev'));
+        $cliProfile = trim((string) config('agent_api.default_profile', 'agent-api-dev'));
+
+        if ($workspacePath !== '' && is_dir($workspacePath) && $hermesBin !== '' && is_executable($hermesBin)) {
+            $gitBranch = trim((string) data_get($run->metadata_json, 'git_branch', ''));
+            $baseBranch = trim((string) data_get($run->metadata_json, 'git_base_branch', 'staging')) ?: 'staging';
+
+            // Isolate work on task branch before invoking Hermes CLI
+            if ($gitBranch !== '' && preg_match('/^[a-zA-Z0-9._\/-]+$/', $gitBranch) === 1 && is_dir($workspacePath.'/.git')) {
+                $gitPrep = Process::fromShellCommandline(
+                    sprintf(
+                        'git fetch origin %s --quiet || true; git checkout -B %s origin/%s 2>/dev/null || git checkout -B %s',
+                        escapeshellarg($baseBranch),
+                        escapeshellarg($gitBranch),
+                        escapeshellarg($baseBranch),
+                        escapeshellarg($gitBranch),
+                    ),
+                    $workspacePath,
+                    null,
+                    null,
+                    30,
+                );
+                $gitPrep->run();
+            }
+
+            $fullPrompt = $run->input_text;
+            if ($agentProfile instanceof AgentProfile) {
+                $sysPrompt = $agentProfile->buildRuntimeSystemPrompt();
+                if ($sysPrompt !== '') {
+                    $fullPrompt = $sysPrompt."\n\n---\n\n".$fullPrompt;
+                }
+            }
+
+            $maxTurns = max(1, min(30, (int) config('agent_api.max_turns', 12)));
+            $budget = max(30, min(600, (int) config('agent_api.run_budget', 240)));
+
+            $cmd = [
+                $hermesBin,
+                '-p', $cliProfile,
+                'chat',
+                '--in', $workspacePath,
+                '--max-turns', (string) $maxTurns,
+                '--run-budget', (string) $budget,
+                '-q', $fullPrompt,
+                '-Q',
+            ];
+
+            $proc = new Process($cmd, $workspacePath, [
+                'HERMES_HOME' => $hermesHome,
+                'HOME' => dirname($hermesHome) ?: '/home/expressa',
+                'PATH' => '/home/expressa/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+            ], null, $budget + 30);
+
+            try {
+                $proc->run();
+                $stdout = trim($proc->getOutput());
+                $stderr = trim($proc->getErrorOutput());
+
+                if ($proc->isSuccessful() && $stdout !== '') {
+                    return [
+                        'ok' => true,
+                        'response' => $stdout,
+                        'model' => $modelToUse,
+                        'provider' => 'hermes-cli',
+                        'turns_used' => 1,
+                    ];
+                }
+
+                Log::warning('[AgentRunController] Hermes CLI failed', [
+                    'run_id' => $run->run_id,
+                    'exit_code' => $proc->getExitCode(),
+                    'stderr' => mb_substr($stderr, 0, 500),
+                ]);
+
+                return [
+                    'ok' => false,
+                    'response' => $stdout,
+                    'error' => 'Hermes CLI gagal (exit '.$proc->getExitCode().'): '.mb_substr($stderr !== '' ? $stderr : $stdout, 0, 400),
+                ];
+            } catch (Throwable $e) {
+                return [
+                    'ok' => false,
+                    'response' => '',
+                    'error' => 'Hermes CLI exception: '.$e->getMessage(),
+                ];
+            }
+        }
+
+        // 2. Fallback for non-workspace runs: OpenAI-compatible Hermes Gateway (/v1/chat/completions)
         $headers = ['Accept' => 'application/json'];
         if ($apiKey !== '') {
             $headers['Authorization'] = 'Bearer '.$apiKey;
