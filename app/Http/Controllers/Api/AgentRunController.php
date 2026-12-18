@@ -106,9 +106,12 @@ class AgentRunController extends Controller
             Cache::put(
                 'agent_run_git_token:'.$runId,
                 Crypt::encryptString($incomingGitToken),
-                now()->addMinutes(15),
+                now()->addMinutes(20),
             );
         }
+
+        // Spawn detached background PHP CLI process immediately (zero PHP-FPM blocking & zero Cloudflare 524!)
+        $this->spawnDetachedRunner($runId);
 
         return response()->json([
             'ok' => true,
@@ -116,6 +119,93 @@ class AgentRunController extends Controller
             'session_id' => $run->session_id,
             'status' => 'running',
         ], 202);
+    }
+
+    /**
+     * Execute a queued AgentRun from detached CLI (`php artisan agent:execute-run {runId}`).
+     */
+    public function executeRunById(string $runId): void
+    {
+        $run = AgentRun::query()->where('run_id', trim($runId))->first();
+        if (! $run instanceof AgentRun || $run->isTerminal()) {
+            return;
+        }
+
+        $claimed = AgentRun::query()
+            ->where('id', $run->id)
+            ->where('status', 'queued')
+            ->update([
+                'status' => 'running',
+                'started_at' => $run->started_at ?? now(),
+                'updated_at' => now(),
+            ]);
+
+        if ($claimed === 0) {
+            return;
+        }
+
+        $run->refresh();
+
+        try {
+            $result = $this->executeRun($run, null);
+
+            if (! $result['ok']) {
+                $run->forceFill([
+                    'status' => 'failed',
+                    'error_message' => $result['error'] ?? 'Agent run gagal.',
+                    'finished_at' => now(),
+                ])->save();
+            } else {
+                $run->forceFill([
+                    'status' => 'completed',
+                    'response_text' => (string) $result['response'],
+                    'model' => $result['model'] ?? $run->model,
+                    'provider' => $result['provider'] ?? $run->provider,
+                    'turns_used' => max(1, (int) ($result['turns_used'] ?? 1)),
+                    'error_message' => null,
+                    'finished_at' => now(),
+                ])->save();
+            }
+        } catch (Throwable $e) {
+            Log::error('[AgentRunController] Background run exception', [
+                'run_id' => $run->run_id,
+                'error' => $e->getMessage(),
+            ]);
+
+            $run->forceFill([
+                'status' => 'failed',
+                'error_message' => mb_substr($e->getMessage(), 0, 500),
+                'finished_at' => now(),
+            ])->save();
+        }
+
+        $this->dispatchWebhookIfConfigured($run);
+    }
+
+    private function spawnDetachedRunner(string $runId): void
+    {
+        $safeRunId = preg_replace('/[^a-zA-Z0-9_-]/', '', $runId);
+        if (! $safeRunId) {
+            return;
+        }
+
+        $phpBin = PHP_BINARY ?: '/usr/bin/php';
+        $artisan = base_path('artisan');
+        $cmd = sprintf(
+            'nohup %s %s agent:execute-run %s >/dev/null 2>&1 &',
+            escapeshellarg($phpBin),
+            escapeshellarg($artisan),
+            escapeshellarg($safeRunId),
+        );
+
+        try {
+            @exec($cmd);
+        } catch (Throwable $e) {
+            Log::warning('[AgentRunController] Failed to spawn detached runner', [
+                'run_id' => $safeRunId,
+                'error' => $e->getMessage(),
+            ]);
+        }
     }
 
     /**
@@ -555,11 +645,13 @@ class AgentRunController extends Controller
                     $proc->start();
                     while ($proc->isRunning()) {
                         usleep(5000000);
-                        echo ": keepalive\n\n";
-                        if (ob_get_level() > 0) {
-                            @ob_flush();
+                        if (PHP_SAPI !== 'cli') {
+                            echo ": keepalive\n\n";
+                            if (ob_get_level() > 0) {
+                                @ob_flush();
+                            }
+                            flush();
                         }
-                        flush();
                     }
                     $stdout = trim($proc->getOutput());
                     $stderr = trim($proc->getErrorOutput());
