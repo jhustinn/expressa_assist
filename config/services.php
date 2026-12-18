@@ -35,4 +35,9 @@ return [
         ],
     ],
 
+    'hermes' => [
+        'gateway_url' => env('HERMES_GATEWAY_URL', ''),
+        'api_token' => env('HERMES_API_TOKEN', env('API_SERVER_KEY', '')),
+    ],
+
 ];

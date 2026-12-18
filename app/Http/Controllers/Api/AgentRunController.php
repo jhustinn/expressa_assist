@@ -296,13 +296,12 @@ class AgentRunController extends Controller
         $envVars = $this->hermes->getEnvironmentVariables();
         $apiKey = trim((string) (
             $incomingBearer
-            ?: env('HERMES_API_TOKEN', '')
-            ?: env('API_SERVER_KEY', '')
+            ?: config('services.hermes.api_token', '')
             ?: ($envVars['API_SERVER_KEY'] ?? '')
         ));
 
         $candidates = [];
-        $configuredGateway = rtrim((string) env('HERMES_GATEWAY_URL', ''), '/');
+        $configuredGateway = rtrim((string) config('services.hermes.gateway_url', ''), '/');
         if ($configuredGateway !== '') {
             $candidates[] = $configuredGateway;
         }
@@ -310,7 +309,7 @@ class AgentRunController extends Controller
         if ($appUrl !== '' && ! in_array($appUrl, $candidates, true)) {
             $candidates[] = $appUrl;
         }
-        foreach (['http://127.0.0.1:9119', 'http://127.0.0.1:8643', 'http://127.0.0.1:8642'] as $loopback) {
+        foreach (['http://127.0.0.1:9119', 'http://127.0.0.1:9120', 'http://127.0.0.1:8643', 'http://127.0.0.1:8642'] as $loopback) {
             if (! in_array($loopback, $candidates, true)) {
                 $candidates[] = $loopback;
             }
@@ -341,7 +340,7 @@ class AgentRunController extends Controller
             $headers['Authorization'] = 'Bearer '.$apiKey;
         }
 
-        $lastError = 'Hermes Gateway tidak merespons.';
+        $errors = [];
 
         foreach ($candidates as $baseUrl) {
             try {
@@ -364,25 +363,27 @@ class AgentRunController extends Controller
                             'turns_used' => 1,
                         ];
                     }
-                    $lastError = "Hermes Gateway ({$baseUrl}) mengembalikan konten kosong.";
+                    $errors[] = "{$baseUrl} -> empty content";
                 } else {
-                    $lastError = "Hermes Gateway ({$baseUrl}) HTTP {$gwRes->status()}: ".mb_substr($gwRes->body(), 0, 240);
+                    $errors[] = "{$baseUrl} -> HTTP {$gwRes->status()}";
                 }
             } catch (Throwable $e) {
-                $lastError = "Hermes Gateway ({$baseUrl}) error: ".$e->getMessage();
+                $errors[] = "{$baseUrl} -> ".mb_substr($e->getMessage(), 0, 100);
             }
         }
+
+        $summaryError = 'Hermes Gateway gagal dihubungi: '.implode(' | ', $errors);
 
         Log::warning('[AgentRunController] All Hermes Gateway candidates failed', [
             'run_id' => $run->run_id,
             'candidates' => $candidates,
-            'last_error' => $lastError,
+            'errors' => $errors,
         ]);
 
         return [
             'ok' => false,
             'response' => '',
-            'error' => $lastError,
+            'error' => $summaryError,
         ];
     }
 
