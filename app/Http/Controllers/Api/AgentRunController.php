@@ -166,45 +166,89 @@ class AgentRunController extends Controller
 
         return response()->stream(function () use ($run, $incomingBearer): void {
             if (function_exists('set_time_limit')) {
-                @set_time_limit(240);
+                @set_time_limit(600);
             }
 
-            if ($run->isTerminal()) {
+            $emitTerminal = function (AgentRun $doneRun): void {
                 $this->emitSse('status', [
-                    'run_id' => $run->run_id,
-                    'status' => $run->status,
+                    'run_id' => $doneRun->run_id,
+                    'status' => $doneRun->status,
                     'cached' => true,
                 ]);
-                if (is_string($run->response_text) && $run->response_text !== '') {
-                    $this->emitSse('delta', ['delta' => $run->response_text]);
+                if (is_string($doneRun->response_text) && $doneRun->response_text !== '') {
+                    $this->emitSse('delta', ['delta' => $doneRun->response_text]);
                 }
-                if ($run->status === 'failed') {
+                if ($doneRun->status === 'failed') {
                     $this->emitSse('error', [
-                        'run_id' => $run->run_id,
+                        'run_id' => $doneRun->run_id,
                         'status' => 'failed',
-                        'message' => $run->error_message ?: 'Agent run gagal.',
+                        'message' => $doneRun->error_message ?: 'Agent run gagal.',
                     ]);
                 } else {
                     $this->emitSse('done', [
-                        'run_id' => $run->run_id,
-                        'status' => $run->status,
-                        'response' => $run->response_text,
-                        'turns_used' => $run->turns_used,
+                        'run_id' => $doneRun->run_id,
+                        'status' => $doneRun->status,
+                        'response' => $doneRun->response_text,
+                        'turns_used' => $doneRun->turns_used,
                     ]);
                 }
+            };
+
+            if ($run->isTerminal()) {
+                $emitTerminal($run);
 
                 return;
             }
 
-            $run->forceFill([
-                'status' => 'running',
-                'started_at' => $run->started_at ?? now(),
-            ])->save();
+            // Atomic DB claim: hanya 1 subscriber (Horizon atau browser) yang mengeksekusi run,
+            // subscriber lain cukup menunggu hasil selesai agar /tmp/agent-workspaces/{runId} tidak saling timpa!
+            $claimed = AgentRun::query()
+                ->where('id', $run->id)
+                ->where('status', 'queued')
+                ->update([
+                    'status' => 'running',
+                    'started_at' => $run->started_at ?? now(),
+                    'updated_at' => now(),
+                ]);
+
+            if ($claimed === 0) {
+                $this->emitSse('status', [
+                    'run_id' => $run->run_id,
+                    'status' => 'running',
+                    'message' => 'Menunggu eksekusi agent yang sedang berjalan...',
+                ]);
+
+                $deadline = time() + 540;
+                while (time() < $deadline) {
+                    usleep(1500000);
+                    $run->refresh();
+                    if ($run->isTerminal()) {
+                        $emitTerminal($run);
+
+                        return;
+                    }
+                    echo ": keepalive\n\n";
+                    if (ob_get_level() > 0) {
+                        @ob_flush();
+                    }
+                    flush();
+                }
+
+                $this->emitSse('error', [
+                    'run_id' => $run->run_id,
+                    'status' => 'failed',
+                    'message' => 'Timeout menunggu eksekusi agent.',
+                ]);
+
+                return;
+            }
+
+            $run->refresh();
 
             $this->emitSse('status', [
                 'run_id' => $run->run_id,
                 'status' => 'running',
-                'message' => 'Expressa Assist sedang memproses AI-QC...',
+                'message' => 'Expressa Assist sedang memproses agent...',
             ]);
 
             try {
@@ -438,6 +482,12 @@ class AgentRunController extends Controller
                     'stderr' => $lastCloneErr,
                 ]);
                 $this->cleanupDir($ephemeralDir);
+
+                return [
+                    'ok' => false,
+                    'response' => '',
+                    'error' => "Ephemeral git clone gagal untuk {$repoFullName}: {$lastCloneErr}",
+                ];
             }
         }
 
