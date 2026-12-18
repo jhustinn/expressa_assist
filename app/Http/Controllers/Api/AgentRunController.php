@@ -585,23 +585,41 @@ class AgentRunController extends Controller
             $cloneUrls[] = "git@github.com:{$repoFullName}.git";
 
             $lastCloneErr = '';
+            $branchCandidates = array_values(array_unique(array_filter([$baseBranch, 'staging', 'main', ''])));
             foreach ($cloneUrls as $tryUrl) {
-                $this->cleanupDir($ephemeralDir);
-                $cloneProc = new Process(
-                    ['git', 'clone', '--depth=1', '--branch', $baseBranch, $tryUrl, $ephemeralDir],
-                    '/tmp',
-                    $cloneEnv,
-                    null,
-                    60,
-                );
-                $cloneProc->run();
+                foreach ($branchCandidates as $tryBranch) {
+                    $this->cleanupDir($ephemeralDir);
+                    $cloneArgs = ['git', 'clone', '--depth=1'];
+                    if ($tryBranch !== '') {
+                        $cloneArgs[] = '--branch';
+                        $cloneArgs[] = $tryBranch;
+                    }
+                    $cloneArgs[] = $tryUrl;
+                    $cloneArgs[] = $ephemeralDir;
 
-                if ($cloneProc->isSuccessful() && is_dir($ephemeralDir.'/.git')) {
-                    $workspacePath = $ephemeralDir;
-                    $isEphemeral = true;
-                    break;
+                    $cloneProc = new Process(
+                        $cloneArgs,
+                        '/tmp',
+                        $cloneEnv,
+                        null,
+                        60,
+                    );
+                    $cloneProc->run();
+
+                    if ($cloneProc->isSuccessful() && is_dir($ephemeralDir.'/.git')) {
+                        $workspacePath = $ephemeralDir;
+                        $isEphemeral = true;
+                        if ($tryBranch !== '') {
+                            $baseBranch = $tryBranch;
+                        }
+                        break 2;
+                    }
+                    $lastCloneErr = mb_substr($cloneProc->getErrorOutput(), 0, 300);
+                    // Only retry other branch names when the error is specifically a missing remote branch
+                    if (! str_contains($lastCloneErr, 'Remote branch') && ! str_contains($lastCloneErr, 'not found in upstream')) {
+                        break;
+                    }
                 }
-                $lastCloneErr = mb_substr($cloneProc->getErrorOutput(), 0, 300);
             }
 
             if (! $isEphemeral) {
