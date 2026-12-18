@@ -182,6 +182,28 @@ class AgentRunController extends Controller
         $this->dispatchWebhookIfConfigured($run);
     }
 
+    private function resolvePhpCliBinary(): string
+    {
+        $candidates = [
+            '/usr/bin/php8.4',
+            '/usr/bin/php',
+            '/usr/local/bin/php',
+            rtrim(PHP_BINDIR, '/').'/php',
+        ];
+
+        foreach ($candidates as $path) {
+            if (is_string($path) && $path !== '' && is_executable($path) && ! str_contains(basename($path), 'fpm')) {
+                return $path;
+            }
+        }
+
+        if (is_string(PHP_BINARY) && PHP_BINARY !== '' && ! str_contains(basename(PHP_BINARY), 'fpm')) {
+            return PHP_BINARY;
+        }
+
+        return 'php';
+    }
+
     private function spawnDetachedRunner(string $runId): void
     {
         $safeRunId = preg_replace('/[^a-zA-Z0-9_-]/', '', $runId);
@@ -189,13 +211,15 @@ class AgentRunController extends Controller
             return;
         }
 
-        $phpBin = PHP_BINARY ?: '/usr/bin/php';
+        $phpBin = $this->resolvePhpCliBinary();
         $artisan = base_path('artisan');
+        $logFile = storage_path('logs/agent-runner.log');
         $cmd = sprintf(
-            'nohup %s %s agent:execute-run %s >/dev/null 2>&1 &',
+            'nohup %s %s agent:execute-run %s >> %s 2>&1 </dev/null &',
             escapeshellarg($phpBin),
             escapeshellarg($artisan),
             escapeshellarg($safeRunId),
+            escapeshellarg($logFile),
         );
 
         try {
@@ -203,6 +227,7 @@ class AgentRunController extends Controller
         } catch (Throwable $e) {
             Log::warning('[AgentRunController] Failed to spawn detached runner', [
                 'run_id' => $safeRunId,
+                'php_bin' => $phpBin,
                 'error' => $e->getMessage(),
             ]);
         }
@@ -220,6 +245,13 @@ class AgentRunController extends Controller
         $run = AgentRun::query()->where('run_id', trim($runId))->first();
         if (! $run instanceof AgentRun) {
             return response()->json(['ok' => false, 'message' => 'Run tidak ditemukan'], 404);
+        }
+
+        // Safety net: if a run stayed 'queued' for >4s, kick off detached CLI runner once.
+        if ($run->status === 'queued' && $run->created_at && $run->created_at->diffInSeconds(now()) >= 4) {
+            if (Cache::add('agent_run_rekick:'.$run->run_id, 1, now()->addSeconds(30))) {
+                $this->spawnDetachedRunner($run->run_id);
+            }
         }
 
         return response()->json([
@@ -250,6 +282,13 @@ class AgentRunController extends Controller
         $run = AgentRun::query()->where('run_id', trim($runId))->first();
         if (! $run instanceof AgentRun) {
             return response()->json(['ok' => false, 'message' => 'Run tidak ditemukan'], 404);
+        }
+
+        // Safety net: if a run stayed 'queued' for >4s, kick off detached CLI runner once.
+        if ($run->status === 'queued' && $run->created_at && $run->created_at->diffInSeconds(now()) >= 4) {
+            if (Cache::add('agent_run_rekick:'.$run->run_id, 1, now()->addSeconds(30))) {
+                $this->spawnDetachedRunner($run->run_id);
+            }
         }
 
         $incomingBearer = $request->bearerToken();
