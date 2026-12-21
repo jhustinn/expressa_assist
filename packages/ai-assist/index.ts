@@ -1,3 +1,7 @@
+export {
+    AiToolConfirmationCard,
+    type AiToolConfirmationCardProps,
+} from './confirmation-card';
 export { AiAssistProvider, useAiAssist } from './context';
 export { AiAssistDrawer } from './drawer';
 export { renderAiMarkdown } from './markdown';
@@ -10,4 +14,6 @@ export type {
     AiAssistMessage,
     AiAssistPageContext,
     AiAssistQuickPrompt,
+    AiToolBeforeAfterRow,
+    AiToolConfirmationAction,
 } from './types';

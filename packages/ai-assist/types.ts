@@ -55,3 +55,19 @@ export interface AiAssistContextValue {
 export interface AiAssistDrawerProps {
     renderContent?: (ctx: AiAssistContextValue) => ReactNode;
 }
+
+export interface AiToolBeforeAfterRow {
+    label: string;
+    before?: string | null;
+    after: string;
+}
+
+export interface AiToolConfirmationAction {
+    actionId: number | string;
+    title: string;
+    riskLevel?: 'low' | 'medium' | 'high';
+    summary?: string;
+    beforeAfterRows: AiToolBeforeAfterRow[];
+    affectedCount: number;
+    status?: 'pending' | 'confirmed' | 'rejected' | 'expired';
+}
