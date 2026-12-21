@@ -1,5 +1,5 @@
 {
-    "name": "@richz/ai-assist",
+    "name": "@richzid/ai-assist",
     "version": "0.1.0",
     "description": "Reusable lazy-loaded AI Assistant drawer, navbar trigger (Ctrl+J), and lightweight GFM markdown renderer for Richz apps.",
     "type": "module",

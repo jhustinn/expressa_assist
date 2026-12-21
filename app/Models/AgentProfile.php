@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Facades\File;
 
 class AgentProfile extends Model
@@ -18,6 +19,14 @@ class AgentProfile extends Model
         'name',
         'role_title',
         'project_name',
+        'app_code',
+        'agent_role',
+        'scope_type',
+        'scope_ref',
+        'schedule_mode',
+        'max_turns',
+        'run_budget_seconds',
+        'self_learning_enabled',
         'principal_partner',
         'workspace_path',
         'repository_url',
@@ -42,8 +51,73 @@ class AgentProfile extends Model
         'responsibility_paths' => 'array',
         'allowed_users' => 'array',
         'allowed_telegram_ids' => 'array',
+        'max_turns' => 'integer',
+        'run_budget_seconds' => 'integer',
+        'self_learning_enabled' => 'boolean',
         'is_active' => 'boolean',
     ];
+
+    public function skills(): HasMany
+    {
+        return $this->hasMany(AgentSkill::class, 'agent_profile_id', 'agent_profile_id')
+            ->orderBy('id');
+    }
+
+    public function mcpEndpoints(): HasMany
+    {
+        return $this->hasMany(AgentMcpEndpoint::class, 'agent_profile_id', 'agent_profile_id')
+            ->orderBy('id');
+    }
+
+    /**
+     * Compose runtime system prompt from agent profile, active skills, and bound MCP endpoints.
+     */
+    public function buildRuntimeSystemPrompt(): string
+    {
+        $lines = [];
+        $lines[] = "Agent Identity: {$this->name} ({$this->slug}) — {$this->role_title}";
+        $lines[] = "App Scope: {$this->app_code} | Role: {$this->agent_role} | Schedule: {$this->schedule_mode}"
+            .($this->scope_ref ? " | Scope Ref: {$this->scope_ref}" : '');
+
+        if (trim((string) $this->system_prompt) !== '') {
+            $lines[] = '';
+            $lines[] = trim((string) $this->system_prompt);
+        }
+
+        $activeSkills = $this->relationLoaded('skills')
+            ? $this->skills->where('is_active', true)
+            : $this->skills()->where('is_active', true)->get();
+
+        if ($activeSkills->isNotEmpty()) {
+            $lines[] = '';
+            $lines[] = '=== AGENT SKILLS ===';
+            foreach ($activeSkills as $skill) {
+                $tag = $skill->source_type === 'learned' ? '[Learned]' : '[Skill]';
+                $lines[] = "- {$tag} {$skill->title} ({$skill->skill_slug}): {$skill->instructions}";
+            }
+        }
+
+        $activeMcp = $this->relationLoaded('mcpEndpoints')
+            ? $this->mcpEndpoints->where('is_active', true)
+            : $this->mcpEndpoints()->where('is_active', true)->get();
+
+        if ($activeMcp->isNotEmpty()) {
+            $lines[] = '';
+            $lines[] = '=== CONNECTED APP MCP ENDPOINTS ===';
+            foreach ($activeMcp as $ep) {
+                $scope = $ep->scope_tag ? " [scope: {$ep->scope_tag}]" : '';
+                $lines[] = "- {$ep->name}{$scope}: {$ep->endpoint_url}";
+            }
+        }
+
+        $lines[] = '';
+        $lines[] = 'ATURAN EKSEKUSI WAJIB:';
+        $lines[] = '- Repository proyek SUDAH ter-clone di working directory saat ini. Langsung jalankan tool terminal/file bawaan untuk membaca kode, mengedit file, menjalankan lint/test, dan git commit secara nyata.';
+        $lines[] = '- EFISIENSI TURN: Batasi fase eksplorasi/baca file maksimal 3-4 perintah gabungan, lalu LANGSUNG tulis/edit kode. Hindari `composer install` / `npm install` kecuali benar-benar wajib untuk test; cukup verifikasi cepat dengan `php -l`, lalu `git add`, `git commit`, dan `git push -u origin <branch>`.';
+        $lines[] = '- JANGAN berhenti hanya dengan kalimat "Mari saya periksa..." atau ringkasan rencana — langsung eksekusi sampai selesai dan akhiri dengan [TASK_COMPLETE] (atau [QC_VERDICT: ...] untuk QC).';
+
+        return implode("\n", $lines);
+    }
 
     /**
      * Get default Jhustyn instance or create if not exists

@@ -66,6 +66,16 @@ const restartGateway = () => {
                         <span class="hidden sm:inline">Restart Gateway</span>
                     </button>
 
+                    <!-- Multi-App Agent Registry Link -->
+                    <Link
+                        href="/agent-registry"
+                        class="hidden md:flex items-center gap-2 px-3 py-1.5 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/25 text-xs font-semibold text-emerald-700 dark:text-emerald-300 transition"
+                        title="Master Agent Registry (Logbook, CRM, Marketing, RichzSPOT)"
+                    >
+                        <i class="fa-solid fa-robot text-[11px]"></i>
+                        <span>Agent Registry</span>
+                    </Link>
+
                     <!-- Active Agent Badge Link -->
                     <Link
                         href="/agent-jhustyn"
