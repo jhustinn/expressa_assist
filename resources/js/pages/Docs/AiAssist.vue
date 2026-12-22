@@ -1,6 +1,7 @@
 <script setup>
 import { Head } from '@inertiajs/vue3';
 import { ref } from 'vue';
+import AppLayout from '@/layouts/AppLayout.vue';
 
 const copiedKey = ref('');
 
@@ -49,8 +50,8 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
 <template>
     <Head title="Dokumentasi @richzid/ai-assist" />
 
-    <div class="min-h-screen bg-slate-950 text-slate-100">
-        <div class="mx-auto max-w-4xl px-4 py-10 sm:px-6 lg:px-8">
+    <AppLayout>
+        <div class="mx-auto max-w-4xl px-4 py-6 sm:px-6 lg:px-8 text-slate-100">
             <div class="mb-8 border-b border-slate-800 pb-6">
                 <span class="inline-flex items-center rounded-full border border-sky-500/30 bg-sky-500/10 px-3 py-1 text-xs font-medium text-sky-400">
                     @richzid/ai-assist · Plug-and-Play Guide
@@ -138,5 +139,5 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                 </section>
             </div>
         </div>
-    </div>
+    </AppLayout>
 </template>
