@@ -8,14 +8,36 @@ export interface AiAssistQuickPrompt {
 }
 
 export interface AiAssistPageContext {
+    app_id?: string;
     url: string;
+    pathname?: string;
+    query?: string;
+    page_title?: string;
     page_type: string;
     title?: string;
+    entity_type?: string;
+    entity_id?: number | string;
+    extra_state?: Record<string, unknown>;
     project_id?: number;
     tasklist_id?: number;
     blueprint_id?: number;
     filters?: Record<string, string>;
     [key: string]: unknown;
+}
+
+export interface AiAssistExtraPageState {
+    entityType?: string;
+    entityId?: number | string;
+    extraState?: Record<string, unknown>;
+}
+
+export interface AiAssistMentionItem {
+    type: string;
+    category?: string;
+    id: number | string;
+    path?: string;
+    label: string;
+    subtitle?: string;
 }
 
 export interface AiAssistMessage {
@@ -29,6 +51,8 @@ export interface AiAssistMessage {
 export interface AiAssistEndpoints {
     context?: string;
     ask: string;
+    mentions?: string;
+    resolvePage?: string;
 }
 
 export interface AiAssistConfig {
@@ -50,6 +74,8 @@ export interface AiAssistContextValue {
     toggleOpen: () => void;
     fullscreen: boolean;
     setFullscreen: (next: boolean) => void;
+    getPageContext: () => AiAssistPageContext;
+    setExtraPageState: (state: AiAssistExtraPageState | null) => void;
 }
 
 export interface AiAssistDrawerProps {

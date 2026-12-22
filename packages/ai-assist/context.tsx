@@ -4,10 +4,16 @@ import {
     useContext,
     useEffect,
     useMemo,
+    useRef,
     useState,
     type ReactNode,
 } from 'react';
-import type { AiAssistConfig, AiAssistContextValue } from './types';
+import type {
+    AiAssistConfig,
+    AiAssistContextValue,
+    AiAssistExtraPageState,
+    AiAssistPageContext,
+} from './types';
 
 const AiAssistContext = createContext<AiAssistContextValue | null>(null);
 
@@ -25,6 +31,41 @@ export function AiAssistProvider({
     });
     const [hasOpened, setHasOpened] = useState<boolean>(open);
     const [fullscreen, setFullscreen] = useState(false);
+    const extraStateRef = useRef<AiAssistExtraPageState | null>(null);
+
+    const setExtraPageState = useCallback(
+        (state: AiAssistExtraPageState | null) => {
+            extraStateRef.current = state;
+        },
+        [],
+    );
+
+    const getPageContext = useCallback((): AiAssistPageContext => {
+        if (config.resolvePageContext) {
+            return config.resolvePageContext();
+        }
+        const pathname =
+            typeof window !== 'undefined' ? window.location.pathname : '/';
+        const query =
+            typeof window !== 'undefined' ? window.location.search : '';
+        const pageTitle =
+            typeof document !== 'undefined' ? document.title : '';
+        const extra = extraStateRef.current;
+
+        return {
+            app_id: config.appId,
+            url: `${pathname}${query}`,
+            pathname,
+            query,
+            page_title: pageTitle,
+            page_type: pageTitle || config.appName,
+            ...(extra?.entityType ? { entity_type: extra.entityType } : {}),
+            ...(extra?.entityId !== undefined
+                ? { entity_id: extra.entityId }
+                : {}),
+            ...(extra?.extraState ? { extra_state: extra.extraState } : {}),
+        };
+    }, [config]);
 
     const setOpen = useCallback(
         (next: boolean) => {
@@ -83,8 +124,19 @@ export function AiAssistProvider({
             toggleOpen,
             fullscreen,
             setFullscreen,
+            getPageContext,
+            setExtraPageState,
         }),
-        [config, open, hasOpened, setOpen, toggleOpen, fullscreen],
+        [
+            config,
+            open,
+            hasOpened,
+            setOpen,
+            toggleOpen,
+            fullscreen,
+            getPageContext,
+            setExtraPageState,
+        ],
     );
 
     return (
@@ -96,4 +148,18 @@ export function AiAssistProvider({
 
 export function useAiAssist(): AiAssistContextValue | null {
     return useContext(AiAssistContext);
+}
+
+/**
+ * Optional hook for pages that want to attach extra UI state (e.g. selectedIds)
+ * without triggering any network requests on navigation.
+ */
+export function useAiPageContext(state: AiAssistExtraPageState): void {
+    const ctx = useContext(AiAssistContext);
+
+    useEffect(() => {
+        if (!ctx) return;
+        ctx.setExtraPageState(state);
+        return () => ctx.setExtraPageState(null);
+    }, [ctx, state]);
 }

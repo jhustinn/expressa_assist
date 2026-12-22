@@ -32,6 +32,7 @@ use App\Http\Controllers\Api\AgentRunController;
 // EXTERNAL AGENT RUNS & REGISTRY API (BEARER TOKEN OR SESSION PROTECTED)
 // =========================================================================
 Route::get('/v1/health', [AgentRunController::class, 'health'])->name('api.v1.health');
+Route::get('/docs', fn () => \Inertia\Inertia::render('Docs/AiAssist'))->name('ai-assist.docs');
 Route::post('/v1/runs', [AgentRunController::class, 'store'])->name('api.v1.runs.store');
 Route::get('/v1/runs/{runId}', [AgentRunController::class, 'show'])->name('api.v1.runs.show');
 Route::get('/v1/runs/{runId}/events', [AgentRunController::class, 'events'])->name('api.v1.runs.events');
