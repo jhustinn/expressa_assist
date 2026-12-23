@@ -48,9 +48,19 @@ export interface AiAssistMessage {
     attachments?: string[];
 }
 
+export interface AiAssistSessionItem {
+    id: number | string;
+    app_id?: string;
+    title: string;
+    last_message_at?: string | null;
+    created_at?: string | null;
+    updated_at?: string | null;
+}
+
 export interface AiAssistEndpoints {
     context?: string;
     ask: string;
+    sessions?: string;
     mentions?: string;
     resolvePage?: string;
 }

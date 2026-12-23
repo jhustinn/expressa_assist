@@ -1,7 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAiAssist } from './context';
 import { renderAiMarkdown } from './markdown';
-import type { AiAssistMentionItem, AiAssistMessage } from './types';
+import type {
+    AiAssistMentionItem,
+    AiAssistMessage,
+    AiAssistSessionItem,
+} from './types';
 
 const resolvePageCache = new Map<string, Record<string, unknown>>();
 
@@ -14,20 +18,90 @@ function readXsrfToken(): string | null {
 export default function AiAssistDrawerContent() {
     const ctx = useAiAssist();
     const [messages, setMessages] = useState<AiAssistMessage[]>([]);
+    const [sessions, setSessions] = useState<AiAssistSessionItem[]>([]);
+    const [activeSessionId, setActiveSessionId] = useState<number | string | null>(null);
+    const [sessionsOpen, setSessionsOpen] = useState(false);
+    const [messagePage, setMessagePage] = useState(1);
+    const [hasMoreMessages, setHasMoreMessages] = useState(false);
+    const [loadingMore, setLoadingMore] = useState(false);
+    const [editingSessionId, setEditingSessionId] = useState<number | string | null>(null);
+    const [editingTitle, setEditingTitle] = useState('');
+    const [confirmDeleteId, setConfirmDeleteId] = useState<number | string | null>(null);
     const [input, setInput] = useState('');
     const [sending, setSending] = useState(false);
+    const [lastFailedPrompt, setLastFailedPrompt] = useState<string | null>(null);
+    const abortControllerRef = useRef<AbortController | null>(null);
     const [mentionQuery, setMentionQuery] = useState<string | null>(null);
     const [mentionResults, setMentionResults] = useState<AiAssistMentionItem[]>([]);
     const [selectedMentions, setSelectedMentions] = useState<AiAssistMentionItem[]>([]);
     const endRef = useRef<HTMLDivElement | null>(null);
+    const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+    const isNearBottomRef = useRef(true);
+
+    const handleScroll = () => {
+        const el = scrollContainerRef.current;
+        if (!el) return;
+        isNearBottomRef.current =
+            el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    };
 
     useEffect(() => {
-        endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-    }, [messages.length, sending]);
+        if (isNearBottomRef.current) {
+            endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+        }
+    }, [messages, sending]);
 
     const open = ctx?.open ?? false;
     const mentionsEndpoint = ctx?.config.endpoints.mentions;
     const resolvePageEndpoint = ctx?.config.endpoints.resolvePage;
+    const sessionsEndpoint = ctx?.config.endpoints.sessions;
+
+    const loadSessionMessages = useCallback(
+        async (sessionId: number | string, page = 1, prepend = false) => {
+            if (!sessionsEndpoint) return;
+            if (prepend) setLoadingMore(true);
+            try {
+                const res = await fetch(
+                    `${sessionsEndpoint}/${sessionId}/messages?page=${page}&per_page=20`,
+                    { headers: { Accept: 'application/json' }, credentials: 'include' },
+                );
+                if (!res.ok) return;
+                const data = (await res.json()) as {
+                    messages?: Array<{ id: number | string; role: 'user' | 'assistant'; content: string }>;
+                    pagination?: { has_more?: boolean; current_page?: number };
+                };
+                const mapped: AiAssistMessage[] = (data.messages ?? []).map((m) => ({
+                    id: String(m.id),
+                    role: m.role,
+                    content: m.content,
+                }));
+                setMessages((prev) => (prepend ? [...mapped, ...prev] : mapped));
+                setHasMoreMessages(Boolean(data.pagination?.has_more));
+                setMessagePage(data.pagination?.current_page ?? page);
+            } finally {
+                if (prepend) setLoadingMore(false);
+            }
+        },
+        [sessionsEndpoint],
+    );
+
+    useEffect(() => {
+        if (!open || !sessionsEndpoint) return;
+        fetch(sessionsEndpoint, {
+            headers: { Accept: 'application/json' },
+            credentials: 'include',
+        })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((data: { sessions?: AiAssistSessionItem[] } | null) => {
+                const list = data?.sessions ?? [];
+                setSessions(list);
+                if (list.length > 0 && activeSessionId === null) {
+                    setActiveSessionId(list[0].id);
+                    void loadSessionMessages(list[0].id, 1, false);
+                }
+            })
+            .catch(() => {});
+    }, [open, sessionsEndpoint, activeSessionId, loadSessionMessages]);
 
     useEffect(() => {
         if (!open || !resolvePageEndpoint || !ctx) return;
@@ -107,9 +181,73 @@ export default function AiAssistDrawerContent() {
         setMentionResults([]);
     };
 
+        const handleNewSession = () => {
+        setActiveSessionId(null);
+        setMessages([]);
+        setHasMoreMessages(false);
+        setMessagePage(1);
+        setSessionsOpen(false);
+    };
+
+    const handleRenameSession = async (id: number | string) => {
+        const title = editingTitle.trim();
+        if (!title || !sessionsEndpoint) {
+            setEditingSessionId(null);
+            return;
+        }
+        const xsrf = readXsrfToken();
+        const res = await fetch(`${sessionsEndpoint}/${id}`, {
+            method: 'PATCH',
+            headers: {
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+                ...(xsrf ? { 'X-XSRF-TOKEN': xsrf } : {}),
+            },
+            credentials: 'include',
+            body: JSON.stringify({ title }),
+        });
+        if (res.ok) {
+            setSessions((prev) =>
+                prev.map((s) => (s.id === id ? { ...s, title } : s)),
+            );
+        }
+        setEditingSessionId(null);
+    };
+
+    const handleDeleteSession = async (id: number | string) => {
+        if (!sessionsEndpoint) return;
+        const xsrf = readXsrfToken();
+        const res = await fetch(`${sessionsEndpoint}/${id}`, {
+            method: 'DELETE',
+            headers: {
+                Accept: 'application/json',
+                ...(xsrf ? { 'X-XSRF-TOKEN': xsrf } : {}),
+            },
+            credentials: 'include',
+        });
+        if (res.ok) {
+            setSessions((prev) => prev.filter((s) => s.id !== id));
+            if (activeSessionId === id) {
+                setActiveSessionId(null);
+                setMessages([]);
+                setHasMoreMessages(false);
+            }
+        }
+        setConfirmDeleteId(null);
+    };
+
+    const stopGeneration = () => {
+        abortControllerRef.current?.abort();
+        abortControllerRef.current = null;
+        setSending(false);
+    };
+
     const sendMessage = async (rawText?: string) => {
         const text = (rawText ?? input).trim();
         if (!text || sending) return;
+        setLastFailedPrompt(null);
+        const controller = new AbortController();
+        abortControllerRef.current = controller;
 
         const history = messages.slice(-15).map((m) => ({
             role: m.role,
@@ -147,12 +285,14 @@ export default function AiAssistDrawerContent() {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    Accept: 'application/json',
+                    Accept: 'text/event-stream, application/json',
                     ...(xsrf ? { 'X-XSRF-TOKEN': xsrf } : {}),
                 },
                 credentials: 'include',
+                signal: controller.signal,
                 body: JSON.stringify({
                     message: text,
+                    ...(activeSessionId ? { session_id: activeSessionId } : {}),
                     page_context: {
                         ...pageContext,
                         ...(cachedResolved ? { resolved: cachedResolved } : {}),
@@ -164,23 +304,86 @@ export default function AiAssistDrawerContent() {
                 }),
             });
 
-            const data = (await res.json().catch(() => ({}))) as {
-                answer?: string;
-                denied?: boolean;
-            };
+            const contentType = res.headers.get('content-type') || '';
+            if (contentType.includes('text/event-stream') && res.body) {
+                const assistantId = `a-${Date.now()}`;
+                setMessages((prev) => [
+                    ...prev,
+                    { id: assistantId, role: 'assistant', content: '' },
+                ]);
 
-            setMessages((prev) => [
-                ...prev,
-                {
-                    id: `a-${Date.now()}`,
-                    role: 'assistant',
-                    content:
-                        data.answer ||
-                        'Gagal memproses pertanyaan. Silakan coba lagi.',
-                    denied: !res.ok || Boolean(data.denied),
-                },
-            ]);
-        } catch {
+                const reader = res.body.getReader();
+                const decoder = new TextDecoder();
+                let buffer = '';
+
+                while (true) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    buffer += decoder.decode(value, { stream: true });
+                    const lines = buffer.split('\n');
+                    buffer = lines.pop() ?? '';
+
+                    for (const line of lines) {
+                        const trimmed = line.trim();
+                        if (!trimmed.startsWith('data:')) continue;
+                        const payloadStr = trimmed.slice(5).trim();
+                        if (!payloadStr || payloadStr === '[DONE]') continue;
+                        try {
+                            const parsed = JSON.parse(payloadStr) as {
+                                delta?: string;
+                                content?: string;
+                                answer?: string;
+                                session_id?: number | string;
+                            };
+                            if (parsed.session_id && activeSessionId === null) {
+                                setActiveSessionId(parsed.session_id);
+                            }
+                            const chunk =
+                                parsed.delta ?? parsed.content ?? parsed.answer ?? '';
+                            if (chunk) {
+                                setMessages((prev) =>
+                                    prev.map((m) =>
+                                        m.id === assistantId
+                                            ? { ...m, content: m.content + chunk }
+                                            : m,
+                                    ),
+                                );
+                            }
+                        } catch {
+                            // ignore malformed SSE chunk
+                        }
+                    }
+                }
+            } else {
+                const data = (await res.json().catch(() => ({}))) as {
+                    answer?: string;
+                    denied?: boolean;
+                    session_id?: number | string;
+                };
+                if (data.session_id && activeSessionId === null) {
+                    setActiveSessionId(data.session_id);
+                }
+
+                setMessages((prev) => [
+                    ...prev,
+                    {
+                        id: `a-${Date.now()}`,
+                        role: 'assistant',
+                        content:
+                            data.answer ||
+                            'Gagal memproses pertanyaan. Silakan coba lagi.',
+                        denied: !res.ok || Boolean(data.denied),
+                    },
+                ]);
+            }
+            if (!res.ok) {
+                setLastFailedPrompt(text);
+            }
+        } catch (err) {
+            if (err instanceof DOMException && err.name === 'AbortError') {
+                return;
+            }
+            setLastFailedPrompt(text);
             setMessages((prev) => [
                 ...prev,
                 {
@@ -191,6 +394,7 @@ export default function AiAssistDrawerContent() {
                 },
             ]);
         } finally {
+            abortControllerRef.current = null;
             setSending(false);
         }
     };
@@ -219,6 +423,24 @@ export default function AiAssistDrawerContent() {
                         )}
                     </div>
                     <div className="flex items-center gap-1.5">
+                        {sessionsEndpoint && (
+                            <>
+                                <button
+                                    type="button"
+                                    onClick={handleNewSession}
+                                    className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+                                >
+                                    + Sesi Baru
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setSessionsOpen((v) => !v)}
+                                    className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+                                >
+                                    Riwayat ({sessions.length})
+                                </button>
+                            </>
+                        )}
                         <button
                             type="button"
                             onClick={() => setFullscreen(!fullscreen)}
@@ -236,7 +458,108 @@ export default function AiAssistDrawerContent() {
                     </div>
                 </div>
 
-                <div className="flex-1 space-y-3 overflow-y-auto px-4 pt-5 pb-10">
+                {sessionsOpen && sessionsEndpoint && (
+                    <div className="max-h-56 space-y-1 overflow-y-auto border-b border-border bg-muted/20 px-4 py-2 text-xs">
+                        {sessions.length === 0 ? (
+                            <div className="py-2 text-center text-muted-foreground">
+                                Belum ada riwayat sesi.
+                            </div>
+                        ) : (
+                            sessions.map((s) => (
+                                <div
+                                    key={s.id}
+                                    className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 ${
+                                        s.id === activeSessionId
+                                            ? 'bg-primary/10 text-primary'
+                                            : 'hover:bg-muted'
+                                    }`}
+                                >
+                                    {editingSessionId === s.id ? (
+                                        <input
+                                            type="text"
+                                            value={editingTitle}
+                                            onChange={(e) => setEditingTitle(e.target.value)}
+                                            onKeyDown={(e) => {
+                                                if (e.key === 'Enter') void handleRenameSession(s.id);
+                                                if (e.key === 'Escape') setEditingSessionId(null);
+                                            }}
+                                            onBlur={() => void handleRenameSession(s.id)}
+                                            autoFocus
+                                            className="flex-1 rounded border border-border bg-background px-1.5 py-0.5 text-xs text-foreground"
+                                        />
+                                    ) : (
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setActiveSessionId(s.id);
+                                                setSessionsOpen(false);
+                                                void loadSessionMessages(s.id, 1, false);
+                                            }}
+                                            className="flex-1 truncate text-left font-medium"
+                                        >
+                                            {s.title || `Sesi #${s.id}`}
+                                        </button>
+                                    )}
+                                    <div className="flex shrink-0 items-center gap-1">
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setEditingSessionId(s.id);
+                                                setEditingTitle(s.title || '');
+                                            }}
+                                            className="rounded px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-muted hover:text-foreground"
+                                        >
+                                            Rename
+                                        </button>
+                                        {confirmDeleteId === s.id ? (
+                                            <button
+                                                type="button"
+                                                onClick={() => void handleDeleteSession(s.id)}
+                                                className="rounded bg-destructive/15 px-1.5 py-0.5 text-[10px] font-medium text-destructive"
+                                            >
+                                                Yakin?
+                                            </button>
+                                        ) : (
+                                            <button
+                                                type="button"
+                                                onClick={() => setConfirmDeleteId(s.id)}
+                                                className="rounded px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
+                                            >
+                                                Hapus
+                                            </button>
+                                        )}
+                                    </div>
+                                </div>
+                            ))
+                        )}
+                    </div>
+                )}
+
+                <div
+                    ref={scrollContainerRef}
+                    onScroll={handleScroll}
+                    className="flex-1 space-y-3 overflow-y-auto px-4 pt-5 pb-10"
+                >
+                    {hasMoreMessages && activeSessionId !== null && (
+                        <div className="flex justify-center">
+                            <button
+                                type="button"
+                                disabled={loadingMore}
+                                onClick={() =>
+                                    void loadSessionMessages(
+                                        activeSessionId,
+                                        messagePage + 1,
+                                        true,
+                                    )
+                                }
+                                className="rounded-full border border-border bg-muted/40 px-3 py-1 text-[11px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+                            >
+                                {loadingMore
+                                    ? 'Memuat...'
+                                    : 'Muat pesan sebelumnya'}
+                            </button>
+                        </div>
+                    )}
                     {messages.length === 0 && (
                         <div className="space-y-3 rounded-xl border border-dashed border-border p-4 text-center text-xs text-muted-foreground">
                             <p>
@@ -370,13 +693,32 @@ export default function AiAssistDrawerContent() {
                             placeholder="Ketik pertanyaan atau @ untuk menyebut..."
                             className="h-9 flex-1 rounded-lg border border-border bg-background px-3 text-sm text-foreground focus:border-primary focus:outline-none"
                         />
-                        <button
-                            type="submit"
-                            disabled={sending || !input.trim()}
-                            className="h-9 rounded-lg bg-primary px-4 text-xs font-medium text-primary-foreground disabled:opacity-50"
-                        >
-                            {sending ? 'Mengirim...' : 'Kirim'}
-                        </button>
+                        {sending ? (
+                            <button
+                                type="button"
+                                onClick={stopGeneration}
+                                className="h-9 rounded-lg border border-destructive/40 bg-destructive/10 px-3 text-xs font-medium text-destructive hover:bg-destructive/20"
+                            >
+                                Stop
+                            </button>
+                        ) : (
+                            <button
+                                type="submit"
+                                disabled={!input.trim()}
+                                className="h-9 rounded-lg bg-primary px-4 text-xs font-medium text-primary-foreground disabled:opacity-50"
+                            >
+                                Kirim
+                            </button>
+                        )}
+                        {lastFailedPrompt && !sending && (
+                            <button
+                                type="button"
+                                onClick={() => void sendMessage(lastFailedPrompt)}
+                                className="h-9 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 text-xs font-medium text-amber-500 hover:bg-amber-500/20"
+                            >
+                                Coba Lagi
+                            </button>
+                        )}
                     </form>
                 </div>
             </div>
