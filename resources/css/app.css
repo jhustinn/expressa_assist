@@ -5,6 +5,8 @@
 @source '../**/*.blade.php';
 @source '../**/*.js';
 @source '../**/*.vue';
+@source '../../packages/ai-assist/dist';
+@source '../../node_modules/@richzid/ai-assist/dist';
 
 @theme {
     --font-sans: 'Plus Jakarta Sans', ui-sans-serif, system-ui, sans-serif;
