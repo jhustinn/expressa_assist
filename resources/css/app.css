@@ -19,11 +19,29 @@
 
 :root {
     color-scheme: light;
+    --background: #ffffff;
+    --foreground: #0f172a;
+    --card: #f8fafc;
+    --border: #e2e8f0;
+    --muted: #f1f5f9;
+    --muted-foreground: #64748b;
+    --primary: #435ebe;
+    --primary-foreground: #ffffff;
+    --destructive: #ef4444;
 }
 
 html.dark,
 .dark {
     color-scheme: dark;
+    --background: #0f172a;
+    --foreground: #f8fafc;
+    --card: #111827;
+    --border: #1e293b;
+    --muted: #1e293b;
+    --muted-foreground: #94a3b8;
+    --primary: #435ebe;
+    --primary-foreground: #ffffff;
+    --destructive: #ef4444;
 }
 
 /* Custom Scrollbar matching spotv3 */
