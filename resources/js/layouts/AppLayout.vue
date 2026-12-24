@@ -2,6 +2,7 @@
 import { ref } from 'vue';
 import { usePage, router, Link } from '@inertiajs/vue3';
 import Sidebar from '../components/Sidebar.vue';
+import AiAssistMount from '../components/AiAssistMount.vue';
 import { useTheme } from '../composables/useTheme';
 
 const page = usePage();
@@ -55,6 +56,7 @@ const restartGateway = () => {
 
                 <!-- Right Action Controls -->
                 <div class="flex items-center gap-3">
+                    <AiAssistMount />
                     <!-- Quick Restart Gateway Button -->
                     <button
                         @click="restartGateway"
