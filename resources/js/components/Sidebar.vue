@@ -60,6 +60,7 @@ const menuSections = [
             { name: 'User Management', url: '/users', icon: 'fa-solid fa-users-gear' },
             { name: 'Menu & RBAC Manager', url: '/menus', icon: 'fa-solid fa-list-check', badge: 'RBAC' },
             { name: 'Documentation', url: '/documentation', icon: 'fa-solid fa-book-open' },
+            { name: 'AI Assist Guide', url: '/docs', icon: 'fa-solid fa-wand-magic-sparkles', badge: 'SDK' },
         ]
     }
 ];

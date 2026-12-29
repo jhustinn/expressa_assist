@@ -1598,9 +1598,9 @@ class HermesService
 
         // 3. Load API Keys from hermes .env or environment
         $envVars = $this->getEnvironmentVariables();
-        $groqKey = $envVars['GROQ_API_KEY'] ?? env('GROQ_API_KEY', '');
-        $geminiKey = $envVars['GOOGLE_API_KEY'] ?? $envVars['GEMINI_API_KEY'] ?? env('GOOGLE_API_KEY', '');
-        $openrouterKey = $envVars['OPENROUTER_API_KEY'] ?? env('OPENROUTER_API_KEY', '');
+        $groqKey = trim((string) ($envVars['GROQ_API_KEY'] ?? env('GROQ_API_KEY', '')));
+        $geminiKey = trim((string) ($envVars['GOOGLE_API_KEY'] ?? $envVars['GEMINI_API_KEY'] ?? env('GOOGLE_API_KEY', env('GEMINI_API_KEY', ''))));
+        $openrouterKey = trim((string) ($envVars['OPENROUTER_API_KEY'] ?? env('OPENROUTER_API_KEY', '')));
 
         $reply = null;
         $usedModel = $targetModelKey;
@@ -1637,7 +1637,7 @@ class HermesService
             try {
                 $cleanModel = str_replace('models/', '', $targetModelKey);
                 if ($cleanModel === 'gemini-flash-lite-latest') {
-                    $cleanModel = 'gemini-2.0-flash';
+                    $cleanModel = 'gemini-2.5-flash';
                 }
                 $geminiResponse = Http::timeout(25)
                     ->withoutVerifying()
@@ -1660,6 +1660,8 @@ class HermesService
                     $reply = $geminiResponse->json('candidates.0.content.parts.0.text');
                     $usedModel = $cleanModel;
                     $provider = 'gemini';
+                } else {
+                    Log::warning('Gemini primary HTTP ' . $geminiResponse->status() . ': ' . mb_substr($geminiResponse->body(), 0, 300));
                 }
             } catch (\Throwable $e) {
                 Log::warning('Gemini direct API call failed: ' . $e->getMessage());
@@ -1692,7 +1694,38 @@ class HermesService
             }
         }
 
-        // 5. Seamless Fallback to Groq or Gemini if Primary was not reached
+        // 5. Seamless Fallback to OpenRouter, Groq, or Gemini if Primary was not reached
+        if (empty($reply) && !empty($openrouterKey)) {
+            try {
+                $orFallbackModel = env('OPENROUTER_DEFAULT_MODEL', 'google/gemini-2.5-flash');
+                $orResponse = Http::withHeaders([
+                    'Authorization' => 'Bearer ' . $openrouterKey,
+                    'Content-Type' => 'application/json',
+                ])
+                ->timeout(30)
+                ->withoutVerifying()
+                ->post('https://openrouter.ai/api/v1/chat/completions', [
+                    'model' => $orFallbackModel,
+                    'messages' => [
+                        ['role' => 'system', 'content' => $systemPrompt],
+                        ['role' => 'user', 'content' => $message],
+                    ],
+                    'temperature' => 0.6,
+                    'max_tokens' => 1500,
+                ]);
+
+                if ($orResponse->successful()) {
+                    $reply = $orResponse->json('choices.0.message.content');
+                    $usedModel = $orFallbackModel . ' (fallback)';
+                    $provider = 'openrouter';
+                } else {
+                    Log::warning('OpenRouter fallback HTTP ' . $orResponse->status() . ': ' . mb_substr($orResponse->body(), 0, 300));
+                }
+            } catch (\Throwable $e) {
+                Log::warning('OpenRouter fallback failed: ' . $e->getMessage());
+            }
+        }
+
         if (empty($reply) && !empty($groqKey)) {
             try {
                 $groqResponse = Http::withHeaders([
@@ -1702,7 +1735,7 @@ class HermesService
                 ->timeout(25)
                 ->withoutVerifying()
                 ->post('https://api.groq.com/openai/v1/chat/completions', [
-                    'model' => 'qwen/qwen3.8-27b',
+                    'model' => 'llama-3.3-70b-versatile',
                     'messages' => [
                         ['role' => 'system', 'content' => $systemPrompt],
                         ['role' => 'user', 'content' => $message],
@@ -1713,8 +1746,10 @@ class HermesService
 
                 if ($groqResponse->successful()) {
                     $reply = $groqResponse->json('choices.0.message.content');
-                    $usedModel = 'qwen/qwen3.8-27b (fallback)';
+                    $usedModel = 'llama-3.3-70b-versatile (fallback)';
                     $provider = 'groq';
+                } else {
+                    Log::warning('Groq fallback HTTP ' . $groqResponse->status() . ': ' . mb_substr($groqResponse->body(), 0, 300));
                 }
             } catch (\Throwable $e) {
                 Log::warning('Groq fallback failed: ' . $e->getMessage());
@@ -1725,7 +1760,7 @@ class HermesService
             try {
                 $geminiResponse = Http::timeout(25)
                     ->withoutVerifying()
-                    ->post("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent?key={$geminiKey}", [
+                    ->post("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={$geminiKey}", [
                         'contents' => [
                             [
                                 'role' => 'user',
@@ -1742,8 +1777,10 @@ class HermesService
 
                 if ($geminiResponse->successful()) {
                     $reply = $geminiResponse->json('candidates.0.content.parts.0.text');
-                    $usedModel = 'gemini-2.5-pro (fallback)';
+                    $usedModel = 'gemini-2.5-flash (fallback)';
                     $provider = 'gemini';
+                } else {
+                    Log::warning('Gemini fallback HTTP ' . $geminiResponse->status() . ': ' . mb_substr($geminiResponse->body(), 0, 300));
                 }
             } catch (\Throwable $e) {
                 Log::warning('Gemini fallback failed: ' . $e->getMessage());
