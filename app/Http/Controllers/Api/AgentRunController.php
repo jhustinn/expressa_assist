@@ -664,9 +664,12 @@ class AgentRunController extends Controller
                     );
                     $gitPrep->run();
 
-                    // For AI QC runs on older feature branches, always refresh the QC runner scripts from base branch
-                    // so --preview-upload-url and latest Playwright fixes are always active.
-                    if ($isEphemeral && str_contains($agentSlug, 'qc')) {
+                    // For AI QC runs on ANY app repo (e.g. operasional-fjm, procon-fjm, marketing-agentic, logbook),
+                    // refresh runner scripts from base branch if present, or fall back to shared /home/expressa/.qc-tools/scripts.
+                    $isQcRun = str_contains($agentSlug, 'qc')
+                        || str_contains((string) $run->input_text, 'qc-l3-e2e.mjs')
+                        || str_contains((string) $run->input_text, 'qc-l2-smoke.mjs');
+                    if ($isEphemeral && $isQcRun) {
                         $refreshQcScripts = Process::fromShellCommandline(
                             sprintf(
                                 'git checkout origin/%s -- scripts/qc-l2-smoke.mjs scripts/qc-l3-e2e.mjs 2>/dev/null || true',
@@ -678,6 +681,18 @@ class AgentRunController extends Controller
                             15,
                         );
                         $refreshQcScripts->run();
+
+                        $sharedScriptsDir = '/home/expressa/.qc-tools/scripts';
+                        foreach (['qc-l2-smoke.mjs', 'qc-l3-e2e.mjs'] as $scriptName) {
+                            $targetPath = $workspacePath.'/scripts/'.$scriptName;
+                            $sharedPath = $sharedScriptsDir.'/'.$scriptName;
+                            if (! is_file($targetPath) && is_file($sharedPath)) {
+                                if (! is_dir($workspacePath.'/scripts')) {
+                                    @mkdir($workspacePath.'/scripts', 0775, true);
+                                }
+                                @copy($sharedPath, $targetPath);
+                            }
+                        }
                     }
                 }
 
