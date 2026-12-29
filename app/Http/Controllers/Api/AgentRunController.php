@@ -740,15 +740,32 @@ class AgentRunController extends Controller
                 $nodeBinPrefix = $nvmBins !== [] ? ($nvmBins[0].':') : '';
                 $cliPath = $nodeBinPrefix.'/home/expressa/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
 
+                // Extract signed QC upload URLs & IDs so Playwright runner scripts always receive them via env
+                // even if the LLM omits long command-line flags when invoking node scripts/qc-l*-*.mjs.
+                $qcEnv = [];
+                $inputStr = (string) ($run->input_text ?? '');
+                if (preg_match('/--preview-upload-url\s+"([^"]+)"/', $inputStr, $mPreview)) {
+                    $qcEnv['QC_PREVIEW_UPLOAD_URL'] = trim($mPreview[1]);
+                }
+                if (preg_match('/--screenshot-upload-url\s+"([^"]+)"/', $inputStr, $mShot)) {
+                    $qcEnv['QC_SCREENSHOT_UPLOAD_URL'] = trim($mShot[1]);
+                }
+                if (! empty($meta['tasklist_id'])) {
+                    $qcEnv['QC_TASK_ID'] = (string) $meta['tasklist_id'];
+                }
+                if (! empty($meta['qc_run_id'])) {
+                    $qcEnv['QC_RUN_ID'] = (string) $meta['qc_run_id'];
+                }
+
                 // Retry once automatically if an upstream model (e.g. DeepSeek) leaks raw <｜DSML｜> or <function_calls> text
                 for ($attempt = 1; $attempt <= 2; $attempt++) {
-                    $proc = new Process($cmd, $workspacePath, [
+                    $proc = new Process($cmd, $workspacePath, array_merge([
                         'HERMES_HOME' => $hermesHome,
                         'HOME' => dirname($hermesHome) ?: '/home/expressa',
                         'GIT_TERMINAL_PROMPT' => '0',
                         'NODE_PATH' => is_dir($sharedQcNodeModules) ? $sharedQcNodeModules : '',
                         'PATH' => $cliPath,
-                    ], null, $budget + 30);
+                    ], $qcEnv), null, $budget + 30);
 
                     $proc->start();
                     while ($proc->isRunning()) {
